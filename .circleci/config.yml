@@ -1,79 +1,120 @@
-# Clojure CircleCI 2.0 configuration file
+# Clojure CircleCI 2.1 configuration file
 #
 # Check https://circleci.com/docs/2.0/language-clojure/ for more details
 #
 version: 2.1
-.job_defaults: &job_defaults
-  docker:
-    # specify the version you desire here
-    - image: cimg/clojure:1.11.1-openjdk-8.0
-    # Specify service dependencies here if necessary
-    # CircleCI maintains a library of pre-built images
-    # documented at https://circleci.com/docs/2.0/circleci-images/
-    # - image: circleci/postgres:9.4
 
-  working_directory: ~/repo
+executors:
+  jdk:
+    parameters:
+      jdk:
+        type: string
+    docker:
+      # specify the version you desire here
+      - image: cimg/clojure:1.12.7-openjdk-<< parameters.jdk >>.0
+      # Specify service dependencies here if necessary
+      # CircleCI maintains a library of pre-built images
+      # documented at https://circleci.com/docs/2.0/circleci-images/
+      # - image: circleci/postgres:9.4
 
-  environment:
-    LEIN_ROOT: "true"
-    # Customize the JVM maximum heap limit
-    JVM_OPTS: -Xmx3200m
+    working_directory: ~/repo
 
-  # The resource_class feature allows configuring CPU and RAM resources for each job. Different resource classes are available for different executors. https://circleci.com/docs/2.0/configuration-reference/#resourceclass
-  resource_class: large
-  
+    environment:
+      LEIN_ROOT: "true"
+      # Customize the JVM maximum heap limit
+      JVM_OPTS: -Xmx3200m
+
+    # The resource_class feature allows configuring CPU and RAM resources for each job. Different resource classes are available for different executors. https://circleci.com/docs/2.0/configuration-reference/#resourceclass
+    resource_class: large
+
 commands:
   restore_deps_cache:
+    parameters:
+      jdk:
+        type: string
     steps:
       - restore_cache:
           keys:
-            - v2-dependencies-{{ checksum "project.clj" }}
             # fallback to using the latest cache if no exact match is found
-            - v2-dependencies-
+            - v2-dependencies-jdk-<< parameters.jdk >>-{{ checksum "project.clj" }}
+            - v2-dependencies-jdk-<< parameters.jdk >>-
 
 jobs:
   prepare_deps_cache:
-    <<: *job_defaults
+    parameters:
+      jdk:
+        type: string
+    executor:
+      name: jdk
+      jdk: << parameters.jdk >>
     steps:
       - checkout
-      - restore_deps_cache
+      - restore_deps_cache:
+          jdk: << parameters.jdk >>
       - run:
           name: Install bb
           command: |
             sudo bash < <(curl -s https://raw.githubusercontent.com/babashka/babashka/3d916df4a0c1e00df94100860b8eb5577e59c56a/install)
 
-      - run: 
+      - run:
           name: Download and cache dependencies
-          command: lein with-profile pedantic,dev,test deps
+          command: |
+            if [ "<< parameters.jdk >>" = "8" ]; then
+              lein with-profile pedantic,dev,test deps
+            else
+              lein with-profile pedantic,dev,test,+release-8 deps
+            fi
 
       - run:
           name: Ensure deps.edn is in sync with project.clj
           command: deps/ensure-deps-up-to-date
 
+      - run:
+          name: Ensure no Netty 4.1.x is on the classpath
+          command: lein deps :tree | grep -E 'io\.netty.*4\.1\.' && exit 1 || true
+
       - save_cache:
           paths:
             - ~/.m2
-          key: v2-dependencies-{{ checksum "project.clj" }}
+          key: v2-dependencies-jdk-<< parameters.jdk >>-{{ checksum "project.clj" }}
 
   test_with_leak_detection:
-    <<: *job_defaults
+    parameters:
+      jdk:
+        type: string
+    executor:
+      name: jdk
+      jdk: << parameters.jdk >>
     steps:
       - checkout
-      - restore_deps_cache
+      - restore_deps_cache:
+          jdk: << parameters.jdk >>
       - run:
           name: Run tests with leak detection
-          command: lein do clean, with-profile +leak-detection test :default+leak
+          command: |
+            if [ "<< parameters.jdk >>" = "8" ]; then
+              lein do clean, with-profile +leak-detection test :default+leak
+            else
+              lein do clean, with-profile +leak-detection,+release-8 test :default+leak
+            fi
+
   test_with_dropped_error_deferred_detection:
-    <<: *job_defaults
+    executor:
+      name: jdk
+      jdk: "8"
     steps:
       - checkout
-      - restore_deps_cache
+      - restore_deps_cache:
+          jdk: "8"
       - run:
           name: Run tests with dropped error deferred detection
           command: lein do clean, with-profile +dropped-error-deferred-detection test
           no_output_timeout: 20m
+
   patch_hold_test_with_dropped_error_deferred_detection_status:
-    <<: *job_defaults
+    executor:
+      name: jdk
+      jdk: "8"
     steps:
       - run:
           name: Patch status of hold_test_with_dropped_error_deferred_detection job to work around https://circleci.canny.io/cloud-feature-requests/p/show-overall-all-checks-have-passed-status-in-github-even-on-builds-with-incompl
@@ -128,25 +169,32 @@ jobs:
             echo "Could not patch CircleCI approval job status, timed out"
             exit 1
 
-
 workflows:
   commit:
     jobs:
-      - prepare_deps_cache
+      - prepare_deps_cache:
+          name: deps-jdk-<< matrix.jdk >>
+          matrix:
+            parameters:
+              jdk: ["8", "11", "17", "21", "25"]
       - test_with_leak_detection:
+          name: test-jdk-<< matrix.jdk >>
+          matrix:
+            parameters:
+              jdk: ["8", "11", "17", "21", "25"]
           requires:
-            - prepare_deps_cache
+            - deps-jdk-<< matrix.jdk >>
       - hold_test_with_dropped_error_deferred_detection:
           type: approval
           requires:
-            - test_with_leak_detection
+            - test-jdk-8
       - patch_hold_test_with_dropped_error_deferred_detection_status:
           requires:
-            - test_with_leak_detection
+            - test-jdk-8
       - test_with_dropped_error_deferred_detection:
           requires:
             - hold_test_with_dropped_error_deferred_detection
-            - prepare_deps_cache
+            - deps-jdk-8
   weekly:
     triggers:
       - schedule:
@@ -156,7 +204,11 @@ workflows:
               only:
                 - master
     jobs:
-      - prepare_deps_cache
+      - prepare_deps_cache:
+          name: deps-jdk-<< matrix.jdk >>
+          matrix:
+            parameters:
+              jdk: ["8", "11", "17", "21", "25"]
       - test_with_dropped_error_deferred_detection:
           requires:
             - prepare_deps_cache
