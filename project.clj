@@ -1,6 +1,6 @@
 ;; you'll need to run the script at `deps/lein-to-deps` after changing any dependencies
-(def netty-version "4.1.137.Final")
-(def brotli-version "1.20.0")
+(def netty-version "4.2.21.Final")
+(def brotli-version "1.24.0")
 
 
 (defproject aleph (or (System/getenv "PROJECT_VERSION") "0.9.11")
@@ -18,11 +18,12 @@
                  [io.netty/netty-transport-native-epoll ~netty-version :classifier "linux-x86_64"]
                  [io.netty/netty-transport-native-epoll ~netty-version :classifier "linux-aarch_64"]
                  [io.netty/netty-transport-native-kqueue ~netty-version :classifier "osx-x86_64"]
-                 [io.netty.incubator/netty-incubator-transport-native-io_uring "0.0.26.Final" :classifier "linux-x86_64"]
-                 [io.netty.incubator/netty-incubator-transport-native-io_uring "0.0.26.Final" :classifier "linux-aarch_64"]
-                 [io.netty/netty-codec ~netty-version]
+                 [io.netty/netty-transport-native-kqueue ~netty-version :classifier "osx-aarch_64"]
+                 [io.netty/netty-transport-native-io_uring ~netty-version :classifier "linux-x86_64"]
+                 [io.netty/netty-transport-native-io_uring ~netty-version :classifier "linux-aarch_64"]
                  [io.netty/netty-codec-http ~netty-version]
                  [io.netty/netty-codec-http2 ~netty-version]
+                 [io.netty/netty-codec-compression ~netty-version]
                  [io.netty/netty-handler ~netty-version]
                  [io.netty/netty-handler-proxy ~netty-version]
                  [io.netty/netty-resolver ~netty-version]
@@ -39,7 +40,8 @@
                                                   [org.bouncycastle/bcprov-jdk18on "1.85.2"]
                                                   [org.bouncycastle/bcpkix-jdk18on "1.85" :exclusions [org.bouncycastle/bcutil-jdk18on]]
                                                   ;;[org.bouncycastle/bctls-jdk18on "1.75"]
-                                                  [io.netty/netty-tcnative-boringssl-static "2.0.81.Final"]
+                                                  [io.netty/netty-tcnative-boringssl-static "2.0.86.Final"]
+                                                  [io.netty/netty-pkitesting ~netty-version]
                                                   ;;[com.aayushatharva.brotli4j/all ~brotli-version]
                                                   [com.aayushatharva.brotli4j/brotli4j ~brotli-version]
                                                   [com.aayushatharva.brotli4j/service ~brotli-version]
@@ -49,7 +51,7 @@
                                                   [com.aayushatharva.brotli4j/native-osx-aarch64 ~brotli-version]
                                                   [com.aayushatharva.brotli4j/native-osx-x86_64 ~brotli-version]
                                                   [com.aayushatharva.brotli4j/native-windows-x86_64 ~brotli-version]
-                                                  [com.github.luben/zstd-jni "1.5.7-15"]]
+                                                  [com.github.luben/zstd-jni "1.5.7-29"]]
                                    :jvm-opts     ["-Dorg.slf4j.simpleLogger.defaultLogLevel=debug"
                                                   "-Dorg.slf4j.simpleLogger.showThreadName=false"
                                                   "-Dorg.slf4j.simpleLogger.showThreadId=true"
@@ -59,6 +61,8 @@
                                                   "-Dorg.slf4j.simpleLogger.log.io.netty.util=error"
                                                   "-Dorg.slf4j.simpleLogger.log.io.netty.channel=warn"]}
              :test                {:jvm-opts ["-Dorg.slf4j.simpleLogger.defaultLogLevel=off"]}
+             :release-8           {:javac-options ^:replace ["--release" "8"]}
+             :test-unsafe-deny    {:jvm-opts ["--sun-misc-unsafe-memory-access=deny"]}
              :leak-detection {:aot [aleph.resource-leak-detector]
                               :jvm-opts ["-Dio.netty.leakDetection.level=PARANOID"
                                          "-Dio.netty.customResourceLeakDetector=aleph.resource_leak_detector"
