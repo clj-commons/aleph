@@ -32,11 +32,13 @@
       ChannelOutboundInvoker
       ChannelPipeline
       EventLoopGroup
-      FileRegion)
+      FileRegion
+      IoHandlerFactory
+      MultiThreadIoEventLoopGroup)
     (io.netty.channel.epoll
       Epoll
       EpollDatagramChannel
-      EpollEventLoopGroup
+      EpollIoHandler
       EpollServerSocketChannel
       EpollSocketChannel)
     (io.netty.channel.group
@@ -45,10 +47,10 @@
     (io.netty.channel.kqueue
       KQueue
       KQueueDatagramChannel
-      KQueueEventLoopGroup
+      KQueueIoHandler
       KQueueServerSocketChannel
       KQueueSocketChannel)
-    (io.netty.channel.nio NioEventLoopGroup)
+    (io.netty.channel.nio NioIoHandler)
     (io.netty.channel.socket
       ChannelInputShutdownReadComplete
       ServerSocketChannel)
@@ -74,19 +76,11 @@
       SslContextBuilder
       SslHandler
       SslProvider)
-    (io.netty.handler.ssl.util
-      InsecureTrustManagerFactory
-      SelfSignedCertificate)
+    (io.netty.handler.ssl.util InsecureTrustManagerFactory)
     (io.netty.handler.timeout
       IdleState
       IdleStateEvent
       IdleStateHandler)
-    (io.netty.incubator.channel.uring
-      IOUring
-      IOUringDatagramChannel
-      IOUringEventLoopGroup
-      IOUringServerSocketChannel
-      IOUringSocketChannel)
     (io.netty.resolver
       AddressResolverGroup
       NoopAddressResolverGroup
@@ -132,6 +126,7 @@
     (java.util.concurrent
       CancellationException
       ConcurrentHashMap
+      Executor
       ScheduledFuture
       ThreadFactory
       TimeUnit)
@@ -1053,7 +1048,14 @@
                (.sessionTimeout session-timeout)
 
                (some? application-protocol-config)
-               (.applicationProtocolConfig application-protocol-config))
+               (.applicationProtocolConfig application-protocol-config)
+
+               ;; Netty 4.2 defaults the endpoint identification algorithm
+               ;; to "HTTPS" on the builder. Aleph applies it to the
+               ;; SSLEngine in `ssl-handler` itself, so disable the
+               ;; builder-level default to avoid verifying the hostname twice.
+               true
+               (.endpointIdentificationAlgorithm nil))
 
        (.build builder))))
 
@@ -1164,23 +1166,6 @@
                    (str/join ", " (.supportedProtocols application-protocol-config))))
        (.build b)))))
 
-(defn self-signed-ssl-context
-  "A self-signed SSL context for servers.
-
-   Never use in production. Even if you control all clients, and want to use
-   a self-signed cert internally, do not use this fn, because Netty's
-   SelfSignedCertificate class is only for testing, and uses an insecure PRNG."
-  ([]
-   (self-signed-ssl-context "localhost"))
-  ([hostname]
-   (self-signed-ssl-context hostname {}))
-  ([hostname opts]
-   (let [cert (SelfSignedCertificate. hostname)]
-     (ssl-server-context (assoc opts
-                                :private-key (.privateKey cert)
-                                :certificate-chain (.certificate cert))))))
-
-
 (defn insecure-ssl-client-context
   "An insecure client SSL context."
   ([]
@@ -1236,8 +1221,23 @@
 (defn ^:no-doc kqueue-available? []
   (KQueue/isAvailable))
 
+(def ^:private io-uring-class-name "io.netty.channel.uring.IoUring")
+
+(defn- io-uring-class ^Class []
+  (Class/forName io-uring-class-name))
+
 (defn ^:no-doc io-uring-available? []
-  (IOUring/isAvailable))
+  ;; Loaded via Class/forName because the io_uring classes are Java 9
+  ;; bytecode and must not be initialized on Java 8.
+  (try
+    (-> (io-uring-class)
+        (.getMethod "isAvailable" (make-array Class 0))
+        (.invoke nil (make-array Object 0))
+        boolean)
+    (catch UnsupportedClassVersionError _
+      false)
+    (catch Throwable _
+      false)))
 
 (defn ^:no-doc determine-transport [transport epoll?]
   (or transport (if epoll? :epoll :nio)))
@@ -1246,7 +1246,17 @@
   (case transport
     :epoll [(Epoll/unavailabilityCause) "Epoll"]
     :kqueue [(KQueue/unavailabilityCause) "KQueue"]
-    :io-uring [(IOUring/unavailabilityCause) "IO-Uring"]
+    :io-uring (try
+                [(-> (io-uring-class)
+                     (.getMethod "unavailabilityCause" (make-array Class 0))
+                     (.invoke nil (make-array Object 0)))
+                 "IoUring"]
+                (catch UnsupportedClassVersionError _
+                  [(UnsupportedClassVersionError.
+                     "io_uring transport requires Java 9+, but this is Java 8.")
+                   "IoUring"])
+                (catch Throwable t
+                  [t "IoUring"]))
     nil))
 
 (defn ^:no-doc ensure-transport-available! [transport]
@@ -1263,7 +1273,8 @@
 
 (defn ^:no-doc get-default-event-loop-threads
   "Determines the default number of threads to use for a Netty EventLoopGroup.
-   This mimics the default used by Netty as of version 4.1."
+   This mimics the default used by Netty: 2x available cores, overridable via
+   the `io.netty.eventLoopThreads` system property."
   []
   (let [cpu-count (->> (Runtime/getRuntime) (.availableProcessors))]
     (max 1 (SystemPropertyUtil/getInt "io.netty.eventLoopThreads" (* cpu-count 2)))))
@@ -1287,29 +1298,45 @@
 
 (def ^:no-doc ^String client-event-thread-pool-name "aleph-netty-client-event-pool")
 
-(def ^:no-doc epoll-client-group
-  (delay
-    (let [thread-count (get-default-event-loop-threads)
-          thread-factory (enumerating-thread-factory client-event-thread-pool-name true)]
-      (EpollEventLoopGroup. (long thread-count) thread-factory))))
+(defn- create-io-event-loop-group
+  "Creates a `MultiThreadIoEventLoopGroup` for the `IoHandlerFactory` of a
+  given transport. The last argument may be either a `ThreadFactory` or an
+  `Executor`."
+  ^MultiThreadIoEventLoopGroup [^IoHandlerFactory handler-factory
+                                 ^long thread-count
+                                 thread-factory-or-executor]
+  (if (instance? Executor thread-factory-or-executor)
+    (MultiThreadIoEventLoopGroup. thread-count ^Executor thread-factory-or-executor handler-factory)
+    (MultiThreadIoEventLoopGroup. thread-count ^ThreadFactory thread-factory-or-executor handler-factory)))
 
-(def ^:no-doc nio-client-group
-  (delay
-    (let [thread-count (get-default-event-loop-threads)
-          thread-factory (enumerating-thread-factory client-event-thread-pool-name true)]
-      (NioEventLoopGroup. (long thread-count) thread-factory))))
+(defn- io-uring-handler-factory ^IoHandlerFactory []
+  ;; Reflection so the io_uring classes (Java 9 bytecode) are not loaded here.
+  (let [cls (Class/forName "io.netty.channel.uring.IoUringIoHandler")]
+    (-> cls
+        (.getMethod "newFactory" (make-array Class 0))
+        (.invoke nil (make-array Object 0)))))
 
-(def ^:no-doc kqueue-client-group
-  (delay
-    (let [thread-count (get-default-event-loop-threads)
-          thread-factory (enumerating-thread-factory client-event-thread-pool-name true)]
-      (KQueueEventLoopGroup. (long thread-count) thread-factory))))
+(defn- transport-handler-factory ^IoHandlerFactory [transport]
+  (case transport
+    :epoll (EpollIoHandler/newFactory)
+    :nio (NioIoHandler/newFactory)
+    :kqueue (KQueueIoHandler/newFactory)
+    :io-uring (io-uring-handler-factory)
+    (throw (IllegalArgumentException.
+             (str "Unknown transport: " (pr-str transport))))))
 
-(def ^:no-doc io-uring-client-group
+(defn- transport-client-group* [transport]
   (delay
     (let [thread-count (get-default-event-loop-threads)
           thread-factory (enumerating-thread-factory client-event-thread-pool-name true)]
-      (IOUringEventLoopGroup. (long thread-count) thread-factory))))
+      (create-io-event-loop-group (transport-handler-factory transport)
+                                   (long thread-count)
+                                   thread-factory))))
+
+(def ^:no-doc epoll-client-group (transport-client-group* :epoll))
+(def ^:no-doc nio-client-group (transport-client-group* :nio))
+(def ^:no-doc kqueue-client-group (transport-client-group* :kqueue))
+(def ^:no-doc io-uring-client-group (transport-client-group* :io-uring))
 
 (defn ^:no-doc transport-client-group [transport]
   (case transport
@@ -1318,19 +1345,28 @@
     :io-uring io-uring-client-group
     :nio nio-client-group))
 
-(defn ^:no-doc transport-event-loop-group [transport ^long num-threads ^ThreadFactory thread-factory]
-  (case transport
-    :epoll (EpollEventLoopGroup. num-threads thread-factory)
-    :kqueue (KQueueEventLoopGroup. num-threads thread-factory)
-    :io-uring (IOUringEventLoopGroup. num-threads thread-factory)
-    :nio (NioEventLoopGroup. num-threads thread-factory)))
+(defn ^:no-doc transport-event-loop-group
+  ^EventLoopGroup [transport ^long num-threads thread-factory-or-executor]
+  (create-io-event-loop-group (transport-handler-factory transport)
+                              num-threads
+                              thread-factory-or-executor))
+
+(defn- io-uring-channel-class ^Class [class-name]
+  ;; nil when unavailable, e.g. on Java 8 where the io_uring classes
+  ;; (Java 9 bytecode) cannot even be loaded.
+  (try
+    (Class/forName class-name)
+    (catch Throwable _
+      nil)))
+
+(def ^:private server-channel-classes
+  {:epoll EpollServerSocketChannel
+   :kqueue KQueueServerSocketChannel
+   :io-uring (io-uring-channel-class "io.netty.channel.uring.IoUringServerSocketChannel")
+   :nio NioServerSocketChannel})
 
 (defn ^:no-doc transport-server-channel-class [transport]
-  (case transport
-    :epoll EpollServerSocketChannel
-    :kqueue KQueueServerSocketChannel
-    :io-uring IOUringServerSocketChannel
-    :nio NioServerSocketChannel))
+  (get server-channel-classes transport))
 
 (defn- wrapping-channel-factory
   ^ChannelFactory [listen-socket transport]
@@ -1400,14 +1436,14 @@
   (case transport
     :epoll EpollDatagramChannel
     :kqueue KQueueDatagramChannel
-    :io-uring IOUringDatagramChannel
+    :io-uring (io-uring-channel-class "io.netty.channel.uring.IoUringDatagramChannel")
     :nio NioDatagramChannel))
 
-(defn- transport-channel-class [transport]
+(defn- socket-channel-classes [transport]
   (case transport
     :epoll EpollSocketChannel
     :kqueue KQueueSocketChannel
-    :io-uring IOUringSocketChannel
+    :io-uring (io-uring-channel-class "io.netty.channel.uring.IoUringSocketChannel")
     :nio NioSocketChannel))
 
 (defn dns-resolver-group-builder
@@ -1432,7 +1468,7 @@
    | `decode-idn?`             | set if domain / host names should be decoded to unicode when received, defaults to `true`
    | `recursion-desired?`      | if set to `true`, the resolver sends a DNS query with the RD (recursion desired) flag set, defaults to `true`
    | `name-servers`            | optional list of DNS server addresses, automatically discovered when not set (platform dependent)
-   | `transport`               | the transport to use, one of `:nio`, `:epoll`, `:kqueue` or `:io-uring` (defaults to `:nio`)"
+   | `transport`               | the transport to use, one of `:nio`, `:epoll`, `:kqueue` or `:io-uring` (defaults to `:nio`) Note that `:io-uring` requires Java 9+ and does not support the `listen-socket` option."
   [{:keys [max-payload-size
            max-queries-per-resolve
            address-types
@@ -1587,7 +1623,7 @@
     (log/warn "The :ssl-context option to `create-client-chan` is deprecated, add it with :pipeline-builder instead")
     (throw (IllegalArgumentException. "Can't use :ssl-context anymore.")))
 
-  (let [^Class chan-class (transport-channel-class transport)
+  (let [^Class chan-class (socket-channel-classes transport)
         initializer (pipeline-initializer pipeline-builder)]
     (try
       (let [client-event-loop-group @(transport-client-group transport)
