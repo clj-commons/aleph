@@ -6,6 +6,8 @@
 
 Aleph exposes data from the network as a [Manifold](https://github.com/clj-commons/manifold) stream, which can easily be transformed into a `java.io.InputStream`, [core.async](https://github.com/clojure/core.async) channel, Clojure sequence, or [many other byte representations](https://github.com/clj-commons/byte-streams).  It exposes simple default wrappers for HTTP, TCP, and UDP, but allows access to full performance and flexibility of the underlying [Netty](https://github.com/netty/netty) library.
 
+Aleph requires Java 8 or later. The io_uring transport requires Java 9 or later and the `listen-socket` option is not supported with it. Netty 4.2 defaults to the adaptive `ByteBuf` allocator; pass `-Dio.netty.allocator.type=pooled` to prefer the pooled allocator of previous releases.
+
 Leiningen:
 ```clojure
 [aleph "0.9.11"]
