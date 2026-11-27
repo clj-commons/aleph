@@ -853,7 +853,7 @@
      :body    "hello world!"})
 
   (def http2-ssl-ctx
-    #_(netty/self-signed-ssl-context)
+    #_(aleph.netty.test/self-signed-ssl-context)
 
     ;; this creates a certificate from the local files aleph.localhost+3-key.pem and aleph.localhost+3.pem
     (netty/ssl-server-context

@@ -14,9 +14,9 @@ public class AlephHttp2FrameCodecBuilder extends Http2FrameCodecBuilder {
     private CompressionOptions[] compressionOpts;
 
     public AlephHttp2FrameCodecBuilder(boolean server) {
-        // Can't call super() because it's only package-visible, so the
-        // below is copied from the Http2FrameCodecBuilder ctor. Let's hope
-        // parent doesn't change.
+        // Cannot call super(server) because the parent constructor is
+        // package-visible, so the below is copied from the
+        // Http2FrameCodecBuilder ctor. Let's hope the parent doesn't change.
         server(server);
         gracefulShutdownTimeoutMillis(0);
     }
