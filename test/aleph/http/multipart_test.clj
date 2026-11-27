@@ -341,4 +341,24 @@
                                                             :memory-limit 0
                                                             :manual-cleanup? true})))))
 
+
+(deftest test-unusual-but-valid-mime-type
+  ;; Netty 4.2.19+ validates the MIME type in `FileUpload/setContentType`;
+  ;; a structured (but unusual) MIME type must round-trip fine.
+  (let [s (http/start-server echo-handler {:port port1 :shutdown-timeout 0})
+        parts [{:part-name "part1"
+                :content "content1"
+                :mime-type "application/x-custom+json"}
+               {:part-name "part2"
+                :content "content2"
+                :mime-type "text/plain; charset=UTF-8"}]
+        resp @(d/chain' (http/post url1 {:multipart parts})
+                         :body
+                         bs/to-string)]
+    (is (.contains ^String resp "name=\"part1\""))
+    (is (.contains ^String resp "name=\"part2\""))
+    (is (.contains ^String resp "content-type: application/x-custom+json"))
+    (is (.contains ^String resp "content-type: text/plain; charset=utf-8"))
+    (.close ^java.io.Closeable s)))
+
 (aleph.testutils/instrument-tests-with-dropped-error-deferred-detection!)

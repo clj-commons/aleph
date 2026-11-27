@@ -59,7 +59,7 @@
 
 (def max-probe-gc-runs
   "Maximum number of times the GC will be run to detect a leaked probe."
-  10)
+  50)
 
 (def probe-hint-marker
   "ALEPH LEAK DETECTOR PROBE")

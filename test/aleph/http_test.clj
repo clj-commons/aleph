@@ -1926,5 +1926,138 @@
         (is (= 200 (:status resp)))
         (is (= "String!" (bs/to-string (:body resp))))))))
 
+
+;;; Netty 4.2 pipeline stress tests
+;;;
+;;; Netty 4.2 flattened the pipeline's scheduling implementation. These
+;;; tests exercise concurrent stream creation under load to catch regressions
+;;; in the preface/SETTINGS ordering and in pipeline setup. They are tagged
+;;; `:stress` and excluded from the default test run:
+;;;
+;;;     lein test :stress
+;;;
+;;; The concurrent requests are issued with a small, explicit connection
+;;; pool: wide-open connection storms also trip the (upstream-tracked,
+;;; pre-existing) HTTP/2 preface race of issue #772, which is out of scope
+;;; here.
+
+(def ^:private stress-connection-options
+  {:insecure?     true
+   :http-versions [:http2 :http1]})
+
+(defn- stress-handler
+  [request]
+  {:status  200
+   :headers {"content-type" "text/plain"}
+   :body    (let [body-str (some-> (:body request) bs/to-string)]
+              (if (and body-str (not (str/blank? body-str)))
+                body-str
+                (apply str (repeat 1024 "stress-"))))})
+
+(defmacro ^:private with-stress-server
+  "Starts an HTTP/2 server on a fresh port and binds `*pool*` to a fresh,
+  explicitly configured pool for the duration of `body`."
+  [& body]
+  `(let [server# (http/start-server stress-handler
+                                    {:port             0
+                                     :shutdown-timeout 0
+                                     :http-versions    [:http2 :http1]
+                                     :ssl-context       test-ssl/server-ssl-context-opts
+                                     :compression?      true})
+         port# (netty/port server#)]
+     (binding [*use-tls-requests* true
+               *pool* (http/connection-pool
+                         {:connection-options
+                          (merge stress-connection-options *connection-options*)})]
+       (try
+         (with-redefs [port port#]
+           ~@body)
+         (finally
+           (.close ^Closeable server#)
+           (netty/wait-for-close server#)
+           (.shutdown *pool*))))))
+
+(def ^:private stress-n 20)
+
+(defn- warm-up-stress-pool!
+  "Issues a few sequential low-concurrency requests so the pool establishes
+  its connections before the actual burst. This keeps the (upstream-tracked,
+  pre-existing) HTTP/2 preface race of issue #772 out of the picture."
+  []
+  (doseq [_ (range 8)]
+    @(http-get "/stress")))
+
+(deftest ^:stress test-stress-concurrent-http2-streams
+  (with-stress-server
+    (warm-up-stress-pool!)
+    (let [n stress-n
+          responses (doall (for [i (range n)]
+                             (d/timeout! (http-get "/stress" {:body (str "req-" i)})
+                                                 30000 ::timeout)))]
+      (doseq [[i rsp] (map-indexed vector responses)]
+        (let [rsp @rsp]
+          (is (not= ::timeout rsp) (str "request " i " timed out"))
+          (when (not= ::timeout rsp)
+            (is (= 200 (:status rsp)) (str "request " i " failed"))
+            (is (= (str "req-" i) (bs/to-string (:body rsp)))
+                (str "request " i " body mismatch"))))))))
+
+(deftest ^:stress test-stress-concurrent-http2-compressed-response
+  ;; The compressed-response canary under concurrent load: exercises the
+  ;; HTTP/2 preface/SETTINGS ordering together with response compression.
+  (let [server (http/start-server stress-handler
+                                 {:port             0
+                                  :shutdown-timeout 0
+                                  :http-versions    [:http2 :http1]
+                                  :ssl-context       test-ssl/server-ssl-context-opts
+                                  :compression?      true})
+        port (netty/port server)
+        pool (http/connection-pool {:connection-options stress-connection-options})
+        n stress-n
+        expected (apply str (repeat 1024 "stress-"))]
+    (binding [*use-tls-requests* true
+              *pool* pool]
+      (try
+        (let [responses (doall (for [_ (range n)]
+                                  (d/timeout! (http/get (str "https://localhost:" port "/stress")
+                                                        {:pool *pool*
+                                                         :headers {"accept-encoding" "gzip"}
+                                                         :as :stream})
+                                                    30000 ::timeout)))]
+          (doseq [[i rsp] (map-indexed vector responses)]
+            (let [rsp @rsp]
+              (is (not= ::timeout rsp) (str "compressed request " i " timed out"))
+              (when (not= ::timeout rsp)
+                (is (= 200 (:status rsp)) (str "compressed request " i " failed"))
+                (is (= "gzip" (get-in rsp [:headers "content-encoding"]))
+                    (str "compressed request " i " not gzip-encoded"))
+                (is (= expected
+                        (bs/to-string
+                          (GZIPInputStream. ^java.io.InputStream (:body rsp))))
+                    (str "compressed request " i " body mismatch"))))))
+        (finally
+          (.close ^Closeable server)
+          (netty/wait-for-close server)
+          (.shutdown pool))))))
+
+(deftest ^:stress test-stress-rapid-connect-disconnect
+  ;; Fresh pool (and thereby connection) per request: exercises rapid pool
+  ;; and connection setup/teardown.
+  (with-stress-server
+    (let [n stress-n]
+      (doseq [i (range n)]
+        (let [pool' (http/connection-pool
+                      {:connection-options stress-connection-options})]
+          (try
+            (let [rsp' @(d/timeout! (http/get (str "https://localhost:" port "/stress")
+                                              {:pool pool' :insecure? true})
+                                     30000 ::timeout)]
+              (is (not= ::timeout rsp') (str "rapid connect iteration " i " timed out"))
+              (when (not= ::timeout rsp')
+                (is (= 200 (:status rsp')) (str "rapid connect iteration " i " failed"))))
+            (finally
+              (.shutdown pool'))))))))
+
+
 (aleph.resource-leak-detector/instrument-tests!)
 (aleph.testutils/instrument-tests-with-dropped-error-deferred-detection!)
