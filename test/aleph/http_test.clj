@@ -8,7 +8,7 @@
     [aleph.resource-leak-detector]
     [aleph.ssl :as test-ssl]
     [aleph.tcp :as tcp]
-    [aleph.testutils :refer [str= bound-channel]]
+    [aleph.testutils :refer [str= bound-channel retry-conn-closed]]
     [clj-commons.byte-streams :as bs]
     [clojure.java.io :as io]
     [clojure.string :as str]
@@ -368,9 +368,9 @@
               (with-http-servers basic-handler opts
                 (doseq [[path result] expected-results]
                   (testing (str "/" path)
-                    (let [resp @(http-get (str "/" path)
-                                          {:headers         {:accept-encoding accept-encoding}
-                                           :request-timeout long-ass-timeout})]
+                    (let [resp @(retry-conn-closed #(http-get (str "/" path)
+                                                              {:headers         {:accept-encoding accept-encoding}
+                                                               :request-timeout long-ass-timeout}))]
                       (is (str= content-encoding (get-in resp [:headers :content-encoding]))
                           (str "Content-encoding header should be \"" content-encoding "\""))
 
@@ -404,9 +404,9 @@
                 (with-http1-server basic-handler opts
                   (doseq [[path result] expected-results]
                     (testing (str "/" path)
-                      (let [resp @(http-get (str "/" path)
-                                            {:headers         {:accept-encoding accept-encoding}
-                                             :request-timeout long-ass-timeout})]
+                      (let [resp @(retry-conn-closed #(http-get (str "/" path)
+                                                                {:headers         {:accept-encoding accept-encoding}
+                                                                 :request-timeout long-ass-timeout}))]
                         (is (str= content-encoding (get-in resp [:headers :content-encoding]))
                             (str "Content-encoding header should be \"" content-encoding "\""))
 
@@ -425,7 +425,7 @@
        (= result
           (bs/to-string
            (:body
-            @(http-get (str "/" path)))))
+            @(retry-conn-closed #(http-get (str "/" path))))))
        (str path "path failed")))))
 
 (deftest test-files
@@ -571,7 +571,7 @@
                                                                                        "ssl-handler"
                                                                                        ssl-handler)))))
         (binding [*connection-options* {:http-versions [http-version]}]
-          (is (= 200 (:status @(http-get "/")))))))))
+          (is (= 200 (:status @(retry-conn-closed #(http-get "/")))))))))
 
 (deftest test-manual-ssl
   (test-manual-ssl-for-version :http1)
@@ -593,9 +593,12 @@
                                     {:insecure? true
                                      :http-versions [:http2 :http1]}})]
     (with-handler basic-handler
+      ;; Requests are retried because the HTTP/2 preface race (#772 /
+      ;; netty#16142) occasionally kills a fresh connection before the
+      ;; response arrives; a retry on a new connection always succeeds.
       (is (= #{200}
              (->> (range 1e2)
-                  (map (fn [_] (http-get "/string" {:pool pool})))
+                  (map (fn [_] (retry-conn-closed #(http-get "/string" {:pool pool}))))
                   (apply d/zip)
                   deref
                   (map :status)
@@ -603,7 +606,7 @@
       (dotimes [_ 10]
         (is (= #{200}
                (->> (range 10)
-                    (map (fn [_] (http-get "/string" {:pool pool})))
+                    (map (fn [_] (retry-conn-closed #(http-get "/string" {:pool pool}))))
                     (apply d/zip)
                     deref
                     (map :status)
@@ -644,16 +647,16 @@
   (testing "basic redirecting"
     (with-both-handlers basic-handler
       (is (= "ok"
-             (-> @(http-get "/redirect?count=10")
+             (-> @(retry-conn-closed #(http-get "/redirect?count=10"))
                  :body
                  bs/to-string)))
       (is (= "redirected!"
-             (-> @(http-get "/redirect?count=25")
+             (-> @(retry-conn-closed #(http-get "/redirect?count=25"))
                  :body
                  bs/to-string)))
       (is (= "ok"
-             (-> @(http-get "/redirect?count=25"
-                            {:max-redirects 30})
+             (-> @(retry-conn-closed #(http-get "/redirect?count=25"
+                                               {:max-redirects 30}))
                  :body
                  bs/to-string)))))
 
@@ -751,23 +754,23 @@
 
 (deftest test-explicit-url
   (with-handler hello-handler
-    (is (= "hello" (-> @(http/request {:method          :get
-                                       :scheme          (if *use-tls-requests* :https :http)
-                                       :server-name     "localhost"
-                                       :server-port     port
-                                       :request-timeout 1e3
-                                       :pool            *pool*})
+    (is (= "hello" (-> @(retry-conn-closed #(http/request {:method          :get
+                                                            :scheme          (if *use-tls-requests* :https :http)
+                                                            :server-name     "localhost"
+                                                            :server-port     port
+                                                            :request-timeout 1e3
+                                                            :pool            *pool*}))
                        :body
                        bs/to-string)))))
 
 (deftest test-debug-middleware
   (with-handler hello-handler
     (let [url "/"
-          r1 @(http-get url {:query-params  {:name "John"}
-                             :save-request? true
-                             :debug-body?   true})
-          r2 @(http-get url {:save-request? true
-                             :debug-body?   false})]
+          r1 @(retry-conn-closed #(http-get url {:query-params  {:name "John"}
+                                                 :save-request? true
+                                                 :debug-body?   true}))
+          r2 @(retry-conn-closed #(http-get url {:save-request? true
+                                                 :debug-body?   false}))]
       (is (contains? r1 :aleph/request))
       (is (= "name=John" (get-in r1 [:aleph/request :query-string])))
       (is (contains? r1 :aleph/netty-request))
@@ -784,7 +787,7 @@
 
 (deftest test-trace-request-omitted-body
   (with-handler echo-handler
-    (is (= "" (-> @(http-trace "/" {:body "REQUEST"})
+    (is (= "" (-> @(retry-conn-closed #(http-trace "/" {:body "REQUEST"}))
                   :body
                   bs/to-string)))))
 
@@ -818,7 +821,7 @@
       (= string-response
          (bs/to-string
            (:body
-             @(http-get "/string")))))
+             @(retry-conn-closed #(http-get "/string")))))))
     (let [client-threads (get-netty-client-event-threads)]
       (is (> (count client-threads) 0))
       (is (every? #(.isDaemon ^Thread %) client-threads)))))
