@@ -211,4 +211,4 @@ workflows:
               jdk: ["8", "11", "17", "21", "25"]
       - test_with_dropped_error_deferred_detection:
           requires:
-            - prepare_deps_cache
+            - deps-jdk-8
