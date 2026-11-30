@@ -554,6 +554,16 @@
         (is (= 200 (:status @(http-get "/"))))
         (is (some? @ssl-session))))))
 
+(deftest test-insecure-connection-option
+  (binding [*connection-options* {:insecure?   true
+                                  :ssl-context test-ssl/wrong-hostname-client-ssl-context-opts}]
+    (let [ssl-session (atom nil)]
+      (with-http-ssl-servers
+          (ssl-session-capture-handler ssl-session)
+          {:ssl-context test-ssl/wrong-hostname-server-ssl-context-opts}
+        (reset! ssl-session nil)
+        (is (= 200 (:status @(http-get "/"))))
+        (is (some? @ssl-session))))))
 
 (defn test-manual-ssl-for-version [http-version]
   (testing (str "manual ssl with " http-version)
