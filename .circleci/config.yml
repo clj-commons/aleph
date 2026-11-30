@@ -62,7 +62,7 @@ jobs:
             if [ "<< parameters.jdk >>" = "8" ]; then
               lein with-profile pedantic,dev,test deps
             else
-              lein with-profile pedantic,dev,test,+release-8 deps
+              lein with-profile pedantic,dev,test,release-8 deps
             fi
 
       - run:
