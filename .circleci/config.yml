@@ -94,6 +94,9 @@ jobs:
           command: |
             if [ "<< parameters.jdk >>" = "8" ]; then
               lein do clean, with-profile +leak-detection test :default+leak
+            elif [ "<< parameters.jdk >>" = "25" ]; then
+              # JDK 24+ can deny sun.misc.Unsafe; prove Netty 4.2 does not need it.
+              lein do clean, with-profile +leak-detection,+release-8,+test-unsafe-deny test :default+leak
             else
               lein do clean, with-profile +leak-detection,+release-8 test :default+leak
             fi
