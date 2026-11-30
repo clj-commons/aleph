@@ -571,7 +571,7 @@
                                                                                        "ssl-handler"
                                                                                        ssl-handler)))))
         (binding [*connection-options* {:http-versions [http-version]}]
-          (is (= 200 (:status @(retry-conn-closed #(http-get "/")))))))))
+          (is (= 200 (:status @(retry-conn-closed #(http-get "/"))))))))))
 
 (deftest test-manual-ssl
   (test-manual-ssl-for-version :http1)
@@ -821,7 +821,7 @@
       (= string-response
          (bs/to-string
            (:body
-             @(retry-conn-closed #(http-get "/string")))))))
+             @(retry-conn-closed #(http-get "/string"))))))
     (let [client-threads (get-netty-client-event-threads)]
       (is (> (count client-threads) 0))
       (is (every? #(.isDaemon ^Thread %) client-threads)))))
