@@ -39,7 +39,7 @@
   ;; q-values: the encoding with the highest q-value must win, not the
   ;; server's preference order.
   (let [port 8087
-        pool (http/connection-pool {})
+        ^io.aleph.dirigiste.IPool pool (http/connection-pool {})
         server (http/start-server
                  (fn [_] {:status 200
                           :headers {"content-type" "text/plain"}
