@@ -1999,7 +1999,8 @@
          port# (netty/port server#)]
      (binding [*use-tls-requests* true
                *pool* (http/connection-pool
-                         {:connection-options
+                         {:connections-per-host 8
+                          :connection-options
                           (merge stress-connection-options *connection-options*)})]
        (try
          (with-redefs [port port#]
@@ -2044,12 +2045,15 @@
                                   :ssl-context       test-ssl/server-ssl-context-opts
                                   :compression?      true})
         port (netty/port server)
-        pool (http/connection-pool {:connection-options stress-connection-options})
+        pool (http/connection-pool {:connections-per-host 8
+                                    :connection-options stress-connection-options})
         n stress-n
         expected (apply str (repeat 1024 "stress-"))]
     (binding [*use-tls-requests* true
               *pool* pool]
       (try
+        (doseq [_ (range 8)]
+          @(http/get (str "https://localhost:" port "/stress") {:pool pool}))
         (let [responses (doall (for [_ (range n)]
                                   (d/timeout! (http/get (str "https://localhost:" port "/stress")
                                                         {:pool *pool*
