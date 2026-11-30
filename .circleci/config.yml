@@ -71,7 +71,12 @@ jobs:
 
       - run:
           name: Ensure no Netty 4.1.x is on the classpath
-          command: lein deps :tree | grep -E 'io\.netty.*4\.1\.' && exit 1 || true
+          command: |
+            TREE=$(lein deps :tree)
+            if echo "$TREE" | grep -E 'io\.netty.*4\.1\.'; then
+              echo "Netty 4.1.x found in the dependency tree"
+              exit 1
+            fi
 
       - save_cache:
           paths:
