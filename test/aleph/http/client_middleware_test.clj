@@ -65,7 +65,7 @@
   (let [req {:request-method :get
              :query-params {:foo {:bar "baz"}}}
         {:keys [query-string]} (reduce #(%2 %1) req middleware/default-middleware)]
-    (is (= "foo[bar]=baz" (URLDecoder/decode query-string "UTF-8")))))
+    (is (= "foo[bar]=baz" (URLDecoder/decode ^String query-string "UTF-8")))))
 
 (deftest test-cookie-store
   (let [c1 {:name "id"
@@ -137,15 +137,14 @@
         "empty set-cookie header doesn't crash")))
 
 (defn req->query-string [req]
-  (-> (reduce #(%2 %1) req middleware/default-middleware)
-      :query-string
-      (URLDecoder/decode "UTF-8")))
+  (let [^String query-string (:query-string (reduce #(%2 %1) req middleware/default-middleware))]
+    (URLDecoder/decode query-string "UTF-8")))
 
 (defn req->body-raw [req]
   (:body (reduce #(%2 %1) req middleware/default-middleware)))
 
 (defn req->body-decoded [req]
-  (URLDecoder/decode (req->body-raw req) "UTF-8"))
+  (URLDecoder/decode ^String (req->body-raw req) "UTF-8"))
 
 (deftest test-nested-params
   (is (= "foo[bar]=baz" (req->query-string {:request-method :get
