@@ -4,7 +4,7 @@
             manifold.test)
   (:import (io.netty.util AsciiString)
            (java.net InetSocketAddress)
-           (java.nio.channels ServerSocketChannel)))
+           (java.nio.channels ClosedChannelException ServerSocketChannel)))
 
 (defn str=
   "AsciiString-aware equals"
@@ -25,35 +25,42 @@
   connection always succeeds, so the tests retry instead of failing."
   3)
 
-(defn retry-conn-closed
-  "Runs (thunk), retrying when it fails with the connection-closed
-  ExceptionInfo that aleph.http/rsp-handler produces when the underlying
-  connection was closed before a response arrived (see #772 / netty#16142).
-  Each attempt is dereferenced on the calling thread, so dynamic bindings
-  (e.g. the test pool) are preserved across retries. Always returns a
-  deferred: the last attempt's result, or its error as an error-deferred,
-  so `deref`/`d/timeout!`/`d/zip`-based tests keep their semantics."
-  [thunk]
-  (let [result (loop [attempt 1]
-                 (let [attempt-result (try
-                                        (let [d (thunk)]
-                                          (if (manifold.deferred/deferred? d)
-                                            (deref (manifold.deferred/timeout! d 60000))
-                                            d))
-                                        (catch Exception e e))]
-                   (cond
-                     ;; The #772 / netty#16142 symptom: retry on a new connection.
-                     (and (instance? clojure.lang.ExceptionInfo attempt-result)
-                          (str/includes? (or (ex-message attempt-result) "") "connection was closed")
-                          (< (long attempt) conn-closed-retry-attempts))
-                     (recur (inc attempt))
+(defn- conn-closed-race?
+  "True for the observed faces of the #772 / netty#16142 preface race,
+  all of which mean 'the connection died underneath the request': the
+  late symptom (rsp-handler's 'connection was closed' ExceptionInfo,
+  raised when the connection dies with the response pending), the early
+  one (a ClosedChannelException while opening an HTTP/2 stream on a
+  connection the race has just killed), and the pooled one (the
+  'Channel is inactive/closed.' ExceptionInfo aleph.http.client throws
+  when it picks a connection that died during establishment)."
+  [e]
+  (or (and (instance? clojure.lang.ExceptionInfo e)
+           (let [msg (or (ex-message e) "")]
+             (or (str/includes? msg "connection was closed")
+                 (str/includes? msg "Channel is inactive/closed."))))
+      (instance? ClosedChannelException e)))
 
-                     :else attempt-result)))]
-    ;; Always return a deferred, so callers can keep using deref /
-    ;; d/timeout! / d/zip on the result; errors propagate via error-deferred.
-    (if (instance? Throwable result)
-      (d/error-deferred result)
-      (d/success-deferred result))))
+(defn retry-conn-closed
+  "Runs (thunk), retrying when it fails with a symptom of the
+  connection-closed race tracked in clj-commons/aleph#772 /
+  netty/netty#16142 (see `conn-closed-race?`). Non-blocking: the result
+  is only inspected via deferred callbacks, so concurrent callers keep
+  their concurrency; each retry runs the thunk again through bound-fn* so
+  dynamic bindings (e.g. the test pool) survive the hop to the callback
+  thread. Always returns a deferred: the last attempt's result, or its
+  error as an error-deferred."
+  [thunk]
+  (let [thunk (bound-fn* thunk)]
+    (letfn [(attempt [n]
+              (d/catch' (thunk)
+                        (fn [e]
+                          ;; The #772 / netty#16142 symptom: retry on a new connection.
+                          (if (and (conn-closed-race? e)
+                                   (< (long n) conn-closed-retry-attempts))
+                            (attempt (inc n))
+                            (throw e)))))]
+      (attempt 1))))
 
 (defn instrument-tests-with-dropped-error-deferred-detection! []
   (when (= "true" (System/getProperty "aleph.testutils.detect-dropped-error-deferreds"))
