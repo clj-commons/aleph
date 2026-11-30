@@ -1,6 +1,6 @@
 ### Unreleased
 
-* BREAKING: Upgrade to Netty [4.2.21.Final](https://github.com/netty/netty/releases/tag/netty-4.2.21.Final) (#780)
+* BREAKING: Upgrade to Netty [4.2.21.Final](https://github.com/netty/netty/releases/tag/netty-4.2.21.Final) (#760)
   * Netty 4.1 and 4.2 cannot coexist on one classpath. If other libraries pull in Netty 4.1 transitively, exclude those 4.1 artifacts.
   * `io.netty/netty-codec` is an empty aggregator in Netty 4.2; Aleph now depends on `netty-codec-compression` instead.
 * BREAKING: `aleph.netty/self-signed-ssl-context` has moved to the new `aleph.netty.test` namespace. It now requires `io.netty/netty-pkitesting` on the classpath, which Aleph itself does not bring in; library users have to add it themselves.
