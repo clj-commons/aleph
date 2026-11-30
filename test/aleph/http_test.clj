@@ -1326,6 +1326,25 @@
         (finally
           (.shutdown ^Pool pool))))))
 
+(deftest test-invalid-response-reason-phrase
+  ;; Netty 4.2.20+ rejects control characters in the reason phrase that 4.1
+  ;; accepted. The upstream connection has to die, but the failure must reach
+  ;; the caller as a controlled exception and leave the client usable.
+  (with-tcp-response ["HTTP/1.1 200 OK\u0001BAD"
+                      "Server: Aleph"
+                      "Date: Tue, 29 Sep 2020 08:01:42 GMT"
+                      "Content-Length: 0"
+                      "Connection: close"]
+    ;; A reason phrase only exists in HTTP/1, so talk HTTP/1 to the raw server.
+    (binding [*connection-options* {:http-versions [:http1]}]
+      (is (thrown-with-msg? IllegalArgumentException
+                            #"reasonPhrase contains invalid character"
+                            (-> (http-get "/")
+                                (d/timeout! 5e3)
+                                deref)))))
+  (with-handler basic-handler
+    (is (= 200 (:status @(retry-conn-closed #(http-get "/string")))))))
+
 (defmacro with-rejected-handler [handler & body]
   `(let [handler# ~handler
          ^ThreadPoolExecutor executor# (ThreadPoolExecutor.
