@@ -1,5 +1,5 @@
 ;; you'll need to run the script at `deps/lein-to-deps` after changing any dependencies
-(def netty-version "4.1.137.Final")
+(def netty-version "4.1.141.Final")
 (def brotli-version "1.20.0")
 
 
@@ -7,7 +7,7 @@
   :description "A framework for asynchronous communication"
   :url "https://github.com/clj-commons/aleph"
   :license {:name "MIT License"}
-  :dependencies [[org.clojure/clojure "1.12.5"]
+  :dependencies [[org.clojure/clojure "1.12.7"]
                  [org.clojure/tools.logging "1.3.1" :exclusions [org.clojure/clojure]]
                  [manifold "0.5.0" :exclusions [org.clojure/tools.logging]]
                  [org.clj-commons/byte-streams "0.3.4"]
@@ -27,19 +27,19 @@
                  [io.netty/netty-handler-proxy ~netty-version]
                  [io.netty/netty-resolver ~netty-version]
                  [io.netty/netty-resolver-dns ~netty-version]
-                 [metosin/malli "0.20.1" :exclusions [org.clojure/clojure]]]
+                 [metosin/malli "0.20.4" :exclusions [org.clojure/clojure]]]
   :profiles {:dev                 {:dependencies [[criterium "0.4.6"]
-                                                  [cheshire "6.2.0"]
+                                                  [cheshire "6.2.1"]
                                                   ;; Override for cheshire and transit-clj
-                                                  [com.fasterxml.jackson.core/jackson-core "2.22.1"]
-                                                  [org.slf4j/slf4j-simple "2.0.18"]
-                                                  [com.cognitect/transit-clj "1.1.363"]
+                                                  [com.fasterxml.jackson.core/jackson-core "2.23.0"]
+                                                  [org.slf4j/slf4j-simple "2.0.20"]
+                                                  [com.cognitect/transit-clj "1.2.372"]
                                                   [spootnik/signal "0.2.5"]
                                                   ;; This is for dev and testing ONLY, not recommended for prod
-                                                  [org.bouncycastle/bcprov-jdk18on "1.85.2"]
-                                                  [org.bouncycastle/bcpkix-jdk18on "1.85" :exclusions [org.bouncycastle/bcutil-jdk18on]]
+                                                  [org.bouncycastle/bcprov-jdk18on "1.87"]
+                                                  [org.bouncycastle/bcpkix-jdk18on "1.87" :exclusions [org.bouncycastle/bcutil-jdk18on]]
                                                   ;;[org.bouncycastle/bctls-jdk18on "1.75"]
-                                                  [io.netty/netty-tcnative-boringssl-static "2.0.81.Final"]
+                                                  [io.netty/netty-tcnative-boringssl-static "2.0.86.Final"]
                                                   ;;[com.aayushatharva.brotli4j/all ~brotli-version]
                                                   [com.aayushatharva.brotli4j/brotli4j ~brotli-version]
                                                   [com.aayushatharva.brotli4j/service ~brotli-version]
@@ -49,7 +49,7 @@
                                                   [com.aayushatharva.brotli4j/native-osx-aarch64 ~brotli-version]
                                                   [com.aayushatharva.brotli4j/native-osx-x86_64 ~brotli-version]
                                                   [com.aayushatharva.brotli4j/native-windows-x86_64 ~brotli-version]
-                                                  [com.github.luben/zstd-jni "1.5.7-15"]]
+                                                  [com.github.luben/zstd-jni "1.6.0-1"]]
                                    :jvm-opts     ["-Dorg.slf4j.simpleLogger.defaultLogLevel=debug"
                                                   "-Dorg.slf4j.simpleLogger.showThreadName=false"
                                                   "-Dorg.slf4j.simpleLogger.showThreadId=true"
@@ -70,7 +70,7 @@
                                                            "-Daleph.testutils.detect-dropped-error-deferreds=true"]}
              :pedantic            {:pedantic? :abort}
              :trace               {:jvm-opts ["-Dorg.slf4j.simpleLogger.defaultLogLevel=trace"]}
-             :profile             {:dependencies [[com.clojure-goes-fast/clj-async-profiler "1.8.0"]]
+             :profile             {:dependencies [[com.clojure-goes-fast/clj-async-profiler "1.9.0"]]
                                    :jvm-opts     ["-Djdk.attach.allowAttachSelf"]}}
   :java-source-paths ["src-java"]
   :test-selectors {:default   #(not
