@@ -1,3 +1,13 @@
+### 0.9.12
+
+* Bump Netty to [4.1.141.Final](https://netty.io/news/2026/11/16/4-1-141-Final.html) to fix various CVEs (#790)
+* Update all other dependencies, too
+* Fix occasional Http2Exception: First received frame was SETTINGS frame but had ACK flag set (#772, #791)
+
+Contributions by (in alphabetical order):
+
+Moritz Heidkamp.
+
 ### 0.9.11
 
 * Bump Netty to [4.1.137.Final](https://netty.io/news/2026/08/06/4-1-137-Final.html) to fix various CVEs (#786)
