@@ -873,9 +873,11 @@
                                      (throw e))))]
 
                        ;; Both Netty and Aleph are set up, unpause the pipeline
-                       (when (.get pipeline "pause-handler")
-                         (log/debug "Unpausing pipeline")
-                         (.remove pipeline "pause-handler"))
+                       (netty/safe-execute ch
+                         (when (.get pipeline "pause-handler")
+                           (log/debug "Unpausing pipeline")
+                           (.remove pipeline "pause-handler")))
+
 
                        (fn http-req-fn
                          [req]
