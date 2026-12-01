@@ -63,7 +63,27 @@
         (with-server (tcp/start-server echo-handler {:listen-socket channel :shutdown-timeout 0})
           (let [c @(tcp/client {:host "localhost" :port port})]
             (s/put! c "foo")
-            (is (= "foo" (bs/to-string @(s/take! c))))))))))
+            (is (= "foo" (bs/to-string @(s/take! c)))))))))
+
+  (testing "the listen-socket option is unsupported with the io-uring transport"
+    ;; When io_uring is unavailable (e.g. inside an unprivileged container,
+    ;; or on Java 8), `ensure-transport-available!` fires instead, which is
+    ;; the correct failure mode, too. Only assert the specific listen-socket
+    ;; error when io_uring is actually available.
+    (if (netty/io-uring-available?)
+      (with-open [channel (bound-channel 8084)]
+        (is (thrown-with-msg?
+              IllegalArgumentException
+              #"The listen-socket option is not supported with this transport"
+              (tcp/start-server echo-handler {:listen-socket channel
+                                               :shutdown-timeout 0
+                                               :transport :io-uring}))))
+      (is (thrown?
+            IllegalArgumentException
+            (tcp/start-server echo-handler {:port 0
+                                             :listen-socket nil
+                                             :shutdown-timeout 0
+                                             :transport :io-uring}))))))
 
 (aleph.resource-leak-detector/instrument-tests!)
 (aleph.testutils/instrument-tests-with-dropped-error-deferred-detection!)

@@ -149,5 +149,45 @@
         (deliver continue-handshake true)
         (is (deref c 1000 false))))))
 
+(deftest test-ssl-backpressure-with-slow-consumer
+  ;; Netty 4.2 reworked SslHandler's write back-pressure. A TLS write that the
+  ;; peer is not reading must stay pending instead of being buffered in full.
+  (let [payload-size (* 32 1024 1024)
+        payload (byte-array payload-size)
+        write-d (promise)
+        server (tcp/start-server (fn [s _]
+                                   (deliver write-d (s/put! s payload)))
+                                 {:port 0
+                                  :shutdown-timeout 0
+                                  :ssl-context ssl/server-ssl-context})
+        port (netty/port server)]
+    (try
+      (let [conn @(tcp/client {:host "localhost"
+                               :port port
+                               :ssl-context ssl/client-ssl-context})
+            received (atom 0)]
+        (try
+          ;; The client is not reading yet, so the write cannot complete.
+          (is (not (d/realized? @write-d))
+              "the 32 MiB TLS write completed without a consumer")
+          (let [reader (future
+                         (loop []
+                           (when-let [chunk (deref (s/take! conn) 30000 ::timeout)]
+                             (if (= ::timeout chunk)
+                               ::timeout
+                               (let [n (alength ^bytes chunk)]
+                                 (swap! received + n)
+                                 (when (< @received payload-size)
+                                   (recur)))))))]
+            (is (true? (deref @write-d 30000 ::timeout))
+                "the write did not resume when the consumer started reading")
+            (is (not= ::timeout (deref reader 60000 ::timeout)))
+            (is (= payload-size @received)))
+          (finally
+            (s/close! conn))))
+      (finally
+        (.close ^java.io.Closeable server)
+        (netty/wait-for-close server)))))
+
 (aleph.resource-leak-detector/instrument-tests!)
 (aleph.testutils/instrument-tests-with-dropped-error-deferred-detection!)

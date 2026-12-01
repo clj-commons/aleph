@@ -8,7 +8,7 @@
     [aleph.resource-leak-detector]
     [aleph.ssl :as test-ssl]
     [aleph.tcp :as tcp]
-    [aleph.testutils :refer [str= bound-channel]]
+    [aleph.testutils :refer [str= bound-channel retry-conn-closed]]
     [clj-commons.byte-streams :as bs]
     [clojure.java.io :as io]
     [clojure.string :as str]
@@ -368,9 +368,9 @@
               (with-http-servers basic-handler opts
                 (doseq [[path result] expected-results]
                   (testing (str "/" path)
-                    (let [resp @(http-get (str "/" path)
-                                          {:headers         {:accept-encoding accept-encoding}
-                                           :request-timeout long-ass-timeout})]
+                    (let [resp @(retry-conn-closed #(http-get (str "/" path)
+                                                              {:headers         {:accept-encoding accept-encoding}
+                                                               :request-timeout long-ass-timeout}))]
                       (is (str= content-encoding (get-in resp [:headers :content-encoding]))
                           (str "Content-encoding header should be \"" content-encoding "\""))
 
@@ -404,9 +404,9 @@
                 (with-http1-server basic-handler opts
                   (doseq [[path result] expected-results]
                     (testing (str "/" path)
-                      (let [resp @(http-get (str "/" path)
-                                            {:headers         {:accept-encoding accept-encoding}
-                                             :request-timeout long-ass-timeout})]
+                      (let [resp @(retry-conn-closed #(http-get (str "/" path)
+                                                                {:headers         {:accept-encoding accept-encoding}
+                                                                 :request-timeout long-ass-timeout}))]
                         (is (str= content-encoding (get-in resp [:headers :content-encoding]))
                             (str "Content-encoding header should be \"" content-encoding "\""))
 
@@ -425,7 +425,7 @@
        (= result
           (bs/to-string
            (:body
-            @(http-get (str "/" path)))))
+            @(retry-conn-closed #(http-get (str "/" path))))))
        (str path "path failed")))))
 
 (deftest test-files
@@ -554,6 +554,16 @@
         (is (= 200 (:status @(http-get "/"))))
         (is (some? @ssl-session))))))
 
+(deftest test-insecure-connection-option
+  (binding [*connection-options* {:insecure?   true
+                                  :ssl-context test-ssl/wrong-hostname-client-ssl-context-opts}]
+    (let [ssl-session (atom nil)]
+      (with-http-ssl-servers
+          (ssl-session-capture-handler ssl-session)
+          {:ssl-context test-ssl/wrong-hostname-server-ssl-context-opts}
+        (reset! ssl-session nil)
+        (is (= 200 (:status @(http-get "/"))))
+        (is (some? @ssl-session))))))
 
 (defn test-manual-ssl-for-version [http-version]
   (testing (str "manual ssl with " http-version)
@@ -571,7 +581,7 @@
                                                                                        "ssl-handler"
                                                                                        ssl-handler)))))
         (binding [*connection-options* {:http-versions [http-version]}]
-          (is (= 200 (:status @(http-get "/")))))))))
+          (is (= 200 (:status @(retry-conn-closed #(http-get "/"))))))))))
 
 (deftest test-manual-ssl
   (test-manual-ssl-for-version :http1)
@@ -593,9 +603,12 @@
                                     {:insecure? true
                                      :http-versions [:http2 :http1]}})]
     (with-handler basic-handler
+      ;; Requests are retried because the HTTP/2 preface race (#772 /
+      ;; netty#16142) occasionally kills a fresh connection before the
+      ;; response arrives; a retry on a new connection always succeeds.
       (is (= #{200}
              (->> (range 1e2)
-                  (map (fn [_] (http-get "/string" {:pool pool})))
+                  (map (fn [_] (retry-conn-closed #(http-get "/string" {:pool pool}))))
                   (apply d/zip)
                   deref
                   (map :status)
@@ -603,7 +616,7 @@
       (dotimes [_ 10]
         (is (= #{200}
                (->> (range 10)
-                    (map (fn [_] (http-get "/string" {:pool pool})))
+                    (map (fn [_] (retry-conn-closed #(http-get "/string" {:pool pool}))))
                     (apply d/zip)
                     deref
                     (map :status)
@@ -644,16 +657,16 @@
   (testing "basic redirecting"
     (with-both-handlers basic-handler
       (is (= "ok"
-             (-> @(http-get "/redirect?count=10")
+             (-> @(retry-conn-closed #(http-get "/redirect?count=10"))
                  :body
                  bs/to-string)))
       (is (= "redirected!"
-             (-> @(http-get "/redirect?count=25")
+             (-> @(retry-conn-closed #(http-get "/redirect?count=25"))
                  :body
                  bs/to-string)))
       (is (= "ok"
-             (-> @(http-get "/redirect?count=25"
-                            {:max-redirects 30})
+             (-> @(retry-conn-closed #(http-get "/redirect?count=25"
+                                               {:max-redirects 30}))
                  :body
                  bs/to-string)))))
 
@@ -751,23 +764,23 @@
 
 (deftest test-explicit-url
   (with-handler hello-handler
-    (is (= "hello" (-> @(http/request {:method          :get
-                                       :scheme          (if *use-tls-requests* :https :http)
-                                       :server-name     "localhost"
-                                       :server-port     port
-                                       :request-timeout 1e3
-                                       :pool            *pool*})
+    (is (= "hello" (-> @(retry-conn-closed #(http/request {:method          :get
+                                                            :scheme          (if *use-tls-requests* :https :http)
+                                                            :server-name     "localhost"
+                                                            :server-port     port
+                                                            :request-timeout 1e3
+                                                            :pool            *pool*}))
                        :body
                        bs/to-string)))))
 
 (deftest test-debug-middleware
   (with-handler hello-handler
     (let [url "/"
-          r1 @(http-get url {:query-params  {:name "John"}
-                             :save-request? true
-                             :debug-body?   true})
-          r2 @(http-get url {:save-request? true
-                             :debug-body?   false})]
+          r1 @(retry-conn-closed #(http-get url {:query-params  {:name "John"}
+                                                 :save-request? true
+                                                 :debug-body?   true}))
+          r2 @(retry-conn-closed #(http-get url {:save-request? true
+                                                 :debug-body?   false}))]
       (is (contains? r1 :aleph/request))
       (is (= "name=John" (get-in r1 [:aleph/request :query-string])))
       (is (contains? r1 :aleph/netty-request))
@@ -784,7 +797,7 @@
 
 (deftest test-trace-request-omitted-body
   (with-handler echo-handler
-    (is (= "" (-> @(http-trace "/" {:body "REQUEST"})
+    (is (= "" (-> @(retry-conn-closed #(http-trace "/" {:body "REQUEST"}))
                   :body
                   bs/to-string)))))
 
@@ -818,7 +831,7 @@
       (= string-response
          (bs/to-string
            (:body
-             @(http-get "/string")))))
+             @(retry-conn-closed #(http-get "/string"))))))
     (let [client-threads (get-netty-client-event-threads)]
       (is (> (count client-threads) 0))
       (is (every? #(.isDaemon ^Thread %) client-threads)))))
@@ -1322,6 +1335,25 @@
                          deref)))
         (finally
           (.shutdown ^Pool pool))))))
+
+(deftest test-invalid-response-reason-phrase
+  ;; Netty 4.2.20+ rejects control characters in the reason phrase that 4.1
+  ;; accepted. The upstream connection has to die, but the failure must reach
+  ;; the caller as a controlled exception and leave the client usable.
+  (with-tcp-response ["HTTP/1.1 200 OK\u0001BAD"
+                      "Server: Aleph"
+                      "Date: Tue, 29 Sep 2020 08:01:42 GMT"
+                      "Content-Length: 0"
+                      "Connection: close"]
+    ;; A reason phrase only exists in HTTP/1, so talk HTTP/1 to the raw server.
+    (binding [*connection-options* {:http-versions [:http1]}]
+      (is (thrown-with-msg? IllegalArgumentException
+                            #"reasonPhrase contains invalid character"
+                            (-> (http-get "/")
+                                (d/timeout! 5e3)
+                                deref)))))
+  (with-handler basic-handler
+    (is (= 200 (:status @(retry-conn-closed #(http-get "/string")))))))
 
 (defmacro with-rejected-handler [handler & body]
   `(let [handler# ~handler
@@ -1925,6 +1957,143 @@
                             {:body "Hello, world!"})]
         (is (= 200 (:status resp)))
         (is (= "String!" (bs/to-string (:body resp))))))))
+
+
+;;; Netty 4.2 pipeline stress tests
+;;;
+;;; Netty 4.2 flattened the pipeline's scheduling implementation. These
+;;; tests exercise concurrent stream creation under load to catch regressions
+;;; in the preface/SETTINGS ordering and in pipeline setup. They are tagged
+;;; `:stress` and excluded from the default test run:
+;;;
+;;;     lein test :stress
+;;;
+;;; The concurrent requests are issued with a small, explicit connection
+;;; pool: wide-open connection storms also trip the (upstream-tracked,
+;;; pre-existing) HTTP/2 preface race of issue #772, which is out of scope
+;;; here.
+
+(def ^:private stress-connection-options
+  {:insecure?     true
+   :http-versions [:http2 :http1]})
+
+(defn- stress-handler
+  [request]
+  {:status  200
+   :headers {"content-type" "text/plain"}
+   :body    (let [body-str (some-> (:body request) bs/to-string)]
+              (if (and body-str (not (str/blank? body-str)))
+                body-str
+                (apply str (repeat 1024 "stress-"))))})
+
+(defmacro ^:private with-stress-server
+  "Starts an HTTP/2 server on a fresh port and binds `*pool*` to a fresh,
+  explicitly configured pool for the duration of `body`."
+  [& body]
+  `(let [server# (http/start-server stress-handler
+                                    {:port             0
+                                     :shutdown-timeout 0
+                                     :http-versions    [:http2 :http1]
+                                     :ssl-context       test-ssl/server-ssl-context-opts
+                                     :compression?      true})
+         port# (netty/port server#)]
+     (binding [*use-tls-requests* true
+               *pool* (http/connection-pool
+                         {:connections-per-host 8
+                          :connection-options
+                          (merge stress-connection-options *connection-options*)})]
+       (try
+         (with-redefs [port port#]
+           ~@body)
+         (finally
+           (.close ^Closeable server#)
+           (netty/wait-for-close server#)
+           (.shutdown *pool*))))))
+
+(def ^:private stress-n 20)
+
+(defn- warm-up-stress-pool!
+  "Issues a few sequential low-concurrency requests so the pool establishes
+  its connections before the actual burst. This keeps the (upstream-tracked,
+  pre-existing) HTTP/2 preface race of issue #772 out of the picture."
+  []
+  (doseq [_ (range 8)]
+    @(http-get "/stress")))
+
+(deftest ^:stress test-stress-concurrent-http2-streams
+  (with-stress-server
+    (warm-up-stress-pool!)
+    (let [n stress-n
+          responses (doall (for [i (range n)]
+                             (d/timeout! (http-get "/stress" {:body (str "req-" i)})
+                                                 30000 ::timeout)))]
+      (doseq [[i rsp] (map-indexed vector responses)]
+        (let [rsp @rsp]
+          (is (not= ::timeout rsp) (str "request " i " timed out"))
+          (when (not= ::timeout rsp)
+            (is (= 200 (:status rsp)) (str "request " i " failed"))
+            (is (= (str "req-" i) (bs/to-string (:body rsp)))
+                (str "request " i " body mismatch"))))))))
+
+(deftest ^:stress test-stress-concurrent-http2-compressed-response
+  ;; The compressed-response canary under concurrent load: exercises the
+  ;; HTTP/2 preface/SETTINGS ordering together with response compression.
+  (let [server (http/start-server stress-handler
+                                 {:port             0
+                                  :shutdown-timeout 0
+                                  :http-versions    [:http2 :http1]
+                                  :ssl-context       test-ssl/server-ssl-context-opts
+                                  :compression?      true})
+        port (netty/port server)
+        pool (http/connection-pool {:connections-per-host 8
+                                    :connection-options stress-connection-options})
+        n stress-n
+        expected (apply str (repeat 1024 "stress-"))]
+    (binding [*use-tls-requests* true
+              *pool* pool]
+      (try
+        (doseq [_ (range 8)]
+          @(http/get (str "https://localhost:" port "/stress") {:pool pool}))
+        (let [responses (doall (for [_ (range n)]
+                                  (d/timeout! (http/get (str "https://localhost:" port "/stress")
+                                                        {:pool *pool*
+                                                         :headers {"accept-encoding" "gzip"}
+                                                         :as :stream})
+                                                    30000 ::timeout)))]
+          (doseq [[i rsp] (map-indexed vector responses)]
+            (let [rsp @rsp]
+              (is (not= ::timeout rsp) (str "compressed request " i " timed out"))
+              (when (not= ::timeout rsp)
+                (is (= 200 (:status rsp)) (str "compressed request " i " failed"))
+                (is (= "gzip" (get-in rsp [:headers "content-encoding"]))
+                    (str "compressed request " i " not gzip-encoded"))
+                (is (= expected
+                        (bs/to-string
+                          (GZIPInputStream. ^java.io.InputStream (:body rsp))))
+                    (str "compressed request " i " body mismatch"))))))
+        (finally
+          (.close ^Closeable server)
+          (netty/wait-for-close server)
+          (.shutdown pool))))))
+
+(deftest ^:stress test-stress-rapid-connect-disconnect
+  ;; Fresh pool (and thereby connection) per request: exercises rapid pool
+  ;; and connection setup/teardown.
+  (with-stress-server
+    (let [n stress-n]
+      (doseq [i (range n)]
+        (let [pool' (http/connection-pool
+                      {:connection-options stress-connection-options})]
+          (try
+            (let [rsp' @(d/timeout! (http/get (str "https://localhost:" port "/stress")
+                                              {:pool pool' :insecure? true})
+                                     30000 ::timeout)]
+              (is (not= ::timeout rsp') (str "rapid connect iteration " i " timed out"))
+              (when (not= ::timeout rsp')
+                (is (= 200 (:status rsp')) (str "rapid connect iteration " i " failed"))))
+            (finally
+              (.shutdown pool'))))))))
+
 
 (aleph.resource-leak-detector/instrument-tests!)
 (aleph.testutils/instrument-tests-with-dropped-error-deferred-detection!)

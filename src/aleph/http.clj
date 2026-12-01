@@ -171,7 +171,7 @@
    | `keep-alive?`             | if `true`, attempts to reuse connections for multiple requests, defaults to `true`.
    | `connect-timeout`         | timeout for a connection to be established, in milliseconds. Default determined by Netty, see `aleph.netty/default-connect-timeout`.
    | `idle-timeout`            | when set, forces keep-alive connections to be closed after an idle time, in milliseconds.
-   | `transport`               | the transport to use, one of `:nio`, `:epoll`, `:kqueue` or `:io-uring` (defaults to `:nio`).
+   | `transport`               | the transport to use, one of `:nio`, `:epoll`, `:kqueue` or `:io-uring` (defaults to `:nio`). Note that `:io-uring` requires Java 9+ and does not support the `listen-socket` option.
    | `raw-stream?`             | if `true`, bodies of responses will not be buffered at all, and represented as Manifold streams of `io.netty.buffer.ByteBuf` objects rather than as an `InputStream`.  This will minimize copying, but means that care must be taken with Netty's buffer reference counting.  Only recommended for advanced users.
    | `max-initial-line-length` | the maximum length of the initial line (e.g. HTTP/1.0 200 OK), defaults to `65536`
    | `max-header-size`         | the maximum characters that can be in a single header entry of a response, defaults to `65536`
@@ -249,6 +249,14 @@
                               (some? log-activity)
                               (assoc :log-activity (netty/activity-logger "aleph-client" log-activity))
 
+                              ;; `insecure?` opts out of certificate validation, so hostname
+                              ;; verification must be off, too. It cannot be left to Netty 4.2's
+                              ;; client builder default ("HTTPS"): with OpenSSL on JDK 8 the
+                              ;; trust manager wrapping still verifies the hostname.
+                              (and insecure?
+                                   (not (contains? connection-options :ssl-endpoint-id-alg)))
+                              (assoc :ssl-endpoint-id-alg nil)
+
                               true
                               (update :ssl-context #(client/ssl-context % http-versions insecure?)))
         p (promise)
@@ -302,7 +310,7 @@
    | `max-frame-size`      | maximum aggregate message size, in bytes, defaults to `1048576`.
    | `connect-timeout`     | timeout for a connection to be established, in milliseconds. Default determined by Netty, see `aleph.netty/default-connect-timeout`.
    | `bootstrap-transform` | an optional function that takes an `io.netty.bootstrap.Bootstrap` object and modifies it.
-   | `transport`               | the transport to use, one of `:nio`, `:epoll`, `:kqueue` or `:io-uring` (defaults to `:nio`).
+   | `transport`               | the transport to use, one of `:nio`, `:epoll`, `:kqueue` or `:io-uring` (defaults to `:nio`). Note that `:io-uring` requires Java 9+ and does not support the `listen-socket` option.
    | `heartbeats`          | optional configuration to send Ping frames to the server periodically (if the connection is idle), configuration keys are `:send-after-idle` (in milliseconds), `:payload` (optional, empty frame by default) and `:timeout` (optional, to close the connection if Pong is not received after specified timeout)."
   ([url]
    (websocket-client url nil))

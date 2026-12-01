@@ -28,6 +28,7 @@
       HttpClientCodec
       HttpContent
       HttpHeaderNames
+      HttpHeaders
       HttpRequest
       HttpResponse
       HttpUtil
@@ -346,10 +347,10 @@
          (.connect ^ChannelHandlerContext ctx address local-address promise)))
 
       ;; this will send CONNECT request to the proxy server
-      (let [headers (http-proxy-headers options')]
+      (let [^HttpHeaders headers (http-proxy-headers options')]
         (if (nil? user)
           (HttpProxyHandler. address headers)
-          (HttpProxyHandler. address user password headers))))))
+          (HttpProxyHandler. address ^String user ^String password headers))))))
 
 (defn proxy-handler [{:keys [host port protocol user password connection-timeout]
                       :or   {protocol           :http

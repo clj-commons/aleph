@@ -2,6 +2,7 @@
   (:require
     [aleph.http :as http]
     [aleph.netty :as netty]
+    [aleph.netty.test :as netty.test]
     [clj-commons.byte-streams :as bs])
   (:import
     (java.util.zip
@@ -38,7 +39,7 @@
 
    NB: Avoid self-signed certs unless you control the clients, too. Browsers
    will not accept them. See aleph.netty/ssl-server-context."
-  (netty/self-signed-ssl-context
+  (netty.test/self-signed-ssl-context
     "localhost"
     {:application-protocol-config (netty/application-protocol-config [:http2 :http1])}))
 

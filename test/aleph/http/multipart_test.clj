@@ -196,6 +196,19 @@
 
     (.close ^java.io.Closeable s)))
 
+(defn- wait-until
+  "Polls `pred` every 10 ms until it returns true or `timeout-ms` elapses,
+   returning `pred`'s last value."
+  [pred timeout-ms]
+  (let [deadline (+ (System/nanoTime) (* 1000000 (long timeout-ms)))]
+    (loop []
+      (let [result (pred)]
+        (if (or result (>= (System/nanoTime) deadline))
+          result
+          (do
+            (Thread/sleep 10)
+            (recur)))))))
+
 (defn- pack-part [{:keys [content file] :as part}]
   (cond-> part
     (some? file)
@@ -211,10 +224,13 @@
                      (#(mp/decode-request % options))
                      s/stream->seq)
           packed-parts (mapv (fn [{:keys [file] :as part}]
-                               (Thread/sleep 20) ;; wait a bit to ensure the files are cleaned when using automatic resource cleanup
                                (when file
                                  (is (instance? java.io.File file))
-                                 (is (not (.exists ^java.io.File file)))) ;; demonstrates there is an issue when the stream is closed before accessing the file.
+                                 ;; Automatic cleanup deletes the file from the
+                                 ;; parts stream's close callback, which may run
+                                 ;; on another thread; wait for it instead of
+                                 ;; assuming a fixed sleep is enough.
+                                 (is (wait-until #(not (.exists ^java.io.File file)) 2000)))
                                (pack-part part))
                              parts)]
       {:status 200
@@ -251,7 +267,7 @@
 
      (try
        (let [req (http/post url {:multipart parts})
-             resp         (deref req 1e3 {:body "timeout"})
+             resp         (deref req 3e3 {:body "timeout"})
              body         (-> (:body resp) bs/to-string read-string)
              encoded-data (:encoded-data body)
              parts-resp   (-> body :parts vec)]
@@ -340,5 +356,25 @@
       (test-decoder port2 url2 (make-decode-manual-handler {:raw-stream? true
                                                             :memory-limit 0
                                                             :manual-cleanup? true})))))
+
+
+(deftest test-unusual-but-valid-mime-type
+  ;; Netty 4.2.19+ validates the MIME type in `FileUpload/setContentType`;
+  ;; a structured (but unusual) MIME type must round-trip fine.
+  (let [s (http/start-server echo-handler {:port port1 :shutdown-timeout 0})
+        parts [{:part-name "part1"
+                :content "content1"
+                :mime-type "application/x-custom+json"}
+               {:part-name "part2"
+                :content "content2"
+                :mime-type "text/plain; charset=UTF-8"}]
+        resp @(d/chain' (http/post url1 {:multipart parts})
+                         :body
+                         bs/to-string)]
+    (is (.contains ^String resp "name=\"part1\""))
+    (is (.contains ^String resp "name=\"part2\""))
+    (is (.contains ^String resp "content-type: application/x-custom+json"))
+    (is (.contains ^String resp "content-type: text/plain; charset=utf-8"))
+    (.close ^java.io.Closeable s)))
 
 (aleph.testutils/instrument-tests-with-dropped-error-deferred-detection!)

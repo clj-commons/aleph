@@ -2,7 +2,7 @@
   (:require
     [aleph.netty :as netty])
   (:import
-    (io.netty.handler.ssl.util SelfSignedCertificate)
+    (io.netty.pkitesting CertificateBuilder)
     (java.io ByteArrayInputStream)
     (java.security KeyFactory PrivateKey)
     (java.security.cert CertificateFactory X509Certificate)
@@ -63,13 +63,19 @@
 (def client-ssl-context
   (netty/ssl-client-context client-ssl-context-opts))
 
+(def ^:private wrong-hostname-bundle
+  (-> (CertificateBuilder.)
+      (.subject "cn=some-random-hostname")
+      (.setIsCertificateAuthority true)
+      (.buildSelfSigned)))
+
 (def wrong-hostname-cert
-  (SelfSignedCertificate. "some-random-hostname"))
+  (.getCertificate wrong-hostname-bundle))
 
 (def wrong-hostname-server-ssl-context-opts
-  {:private-key       (.privateKey wrong-hostname-cert)
-   :certificate-chain (.certificate wrong-hostname-cert)})
+  {:private-key       (.getPrivate (.getKeyPair wrong-hostname-bundle))
+   :certificate-chain [wrong-hostname-cert]})
 
 (def wrong-hostname-client-ssl-context-opts
   (assoc client-ssl-context-opts
-         :trust-store (.certificate wrong-hostname-cert)))
+         :trust-store [wrong-hostname-cert]))

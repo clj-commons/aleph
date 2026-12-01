@@ -6,6 +6,8 @@
                  [org.clojure/core.async "1.8.741"]
                  ;; necessary for self-signed cert example when not using OpenJDK
                  [org.bouncycastle/bcprov-jdk18on "1.81"]
-                 [org.bouncycastle/bcpkix-jdk18on "1.81"]]
+                 [org.bouncycastle/bcpkix-jdk18on "1.81"]
+                 ;; necessary for aleph.netty.test/self-signed-ssl-context
+                 [io.netty/netty-pkitesting "4.2.21.Final"]]
   :plugins [[lein-marginalia "0.9.2"]
             [lein-cljfmt "0.9.2"]])
