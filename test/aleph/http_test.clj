@@ -32,6 +32,7 @@
     (io.netty.channel
      ChannelException
      ChannelHandlerContext
+     ChannelInboundHandlerAdapter
      ChannelOutboundHandlerAdapter
      ChannelPipeline
      ChannelPromise)
@@ -1759,6 +1760,52 @@
         (http/cancel-request! rsp)
         (is (= true (deref conn-closed 1000 :timeout)))
         (is (thrown? RequestCancellationException (deref rsp 1000 :timeout)))))))
+
+(deftest test-cancelled-request-connection-is-not-released-by-late-response
+  (let [respond (d/deferred)
+        request-received (promise)
+        response-read (promise)
+        dispose-started (promise)
+        allow-dispose (promise)
+        released (atom [])]
+    (with-http1-server (fn [_]
+                         (deliver request-received true)
+                         respond)
+                       {}
+      (let [^IPool pool (http/connection-pool
+                         {:connection-options
+                          {:pipeline-transform
+                           (fn [^ChannelPipeline pipeline]
+                             (.addBefore pipeline "handler" "response-read"
+                                         (proxy [ChannelInboundHandlerAdapter] []
+                                           (channelRead [^ChannelHandlerContext ctx msg]
+                                             (.fireChannelRead ctx msg)
+                                             (when (instance? LastHttpContent msg)
+                                               (deliver response-read true))))))}})
+            ;; delay dispose until the late response has been read
+            gated-pool (reify IPool
+                         (acquire [_ k callback] (.acquire pool k callback))
+                         (acquire [_ k] (.acquire pool k))
+                         (release [_ k conn]
+                           (swap! released conj conn)
+                           (.release pool k conn))
+                         (dispose [_ k conn]
+                           (when (deliver dispose-started conn)
+                             @allow-dispose)
+                           (.dispose pool k conn))
+                         (shutdown [_] (.shutdown pool)))]
+        (try
+          (let [rsp (http-get "/" {:pool gated-pool})]
+            (is (= true (deref request-received 1000 :timeout)))
+            (http/cancel-request! rsp)
+            (let [conn (deref dispose-started 1000 :timeout)]
+              (is (not= :timeout conn))
+              (d/success! respond {:status 200 :body "late"})
+              (is (= true (deref response-read 1000 :timeout)))
+              (is (not-any? #(identical? conn %) @released))))
+          (finally
+            (deliver allow-dispose true)
+            (.shutdown pool)))))))
 
 (deftest test-client-proxy-support
   (with-http-ssl-servers basic-handler {}
