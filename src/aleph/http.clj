@@ -389,6 +389,9 @@
              connection-timeout aleph.netty/default-connect-timeout}
       :as   req}]
     (let [dispose-conn! (atom (fn []))
+          ;; Whoever takes `dispose-conn!` first decides what happens to the connection, so it is
+          ;; released or disposed of only once even when cancellation races with the response.
+          take-dispose-conn! #(first (swap-vals! dispose-conn! (constantly nil)))
           result (d/deferred response-executor)
           response (executor/with-executor response-executor
                      ((middleware
@@ -415,7 +418,7 @@
                                   (if (realized? result)
                                     ;; to account for race condition between setting `dispose-conn!`
                                     ;; and putting `result` into error state for cancellation
-                                    (@dispose-conn!)
+                                    (when-let [dispose! (take-dispose-conn!)] (dispose!))
                                     ;; get the wrapper for the connection, which may or may not be realized yet
                                     (-> (first conn)
                                         (maybe-timeout! connection-timeout)
@@ -473,13 +476,14 @@
 
                                                           (d/chain'
                                                            (fn [early?]
-                                                             (if (or early?
-                                                                     (not (:aleph/keep-alive? rsp))
-                                                                     (<= 400 (:status rsp)))
-                                                               (do
-                                                                 (log/trace "Connection finished. Disposing...")
-                                                                 (flow/dispose pool k conn))
-                                                               (flow/release pool k conn)))))
+                                                             (when (take-dispose-conn!)
+                                                               (if (or early?
+                                                                       (not (:aleph/keep-alive? rsp))
+                                                                       (<= 400 (:status rsp)))
+                                                                 (do
+                                                                   (log/trace "Connection finished. Disposing...")
+                                                                   (flow/dispose pool k conn))
+                                                                 (flow/release pool k conn))))))
                                                       (-> rsp
                                                           (dissoc :aleph/destroy-conn?)
                                                           (assoc :connection-time (- end start)))))))))
@@ -497,7 +501,7 @@
            (fn [e]
              (when-not (:aleph/error-status? (ex-data e))
                (log/trace e "Request failed. Disposing of connection...")
-               (@dispose-conn!)))))
+               (when-let [dispose! (take-dispose-conn!)] (dispose!))))))
       result)))
 
 (defn cancel-request!
