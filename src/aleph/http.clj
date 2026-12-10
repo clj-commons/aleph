@@ -389,7 +389,6 @@
              connection-timeout aleph.netty/default-connect-timeout}
       :as   req}]
     (let [conn-ref (d/deferred)
-          conn-key (client/req->domain req)
           conn-return (d/deferred)
           conn-finished (d/zip' (-> conn-return
                                     (d/chain' (constantly flow/release))
@@ -402,7 +401,7 @@
                                                 flow/dispose)))
                                 conn-ref)
           _ (d/on-realized conn-finished
-                           (fn [[return conn]]
+                           (fn [[return [conn conn-key]]]
                              (return pool conn-key conn))
                            (fn [e]
                              (log/error e "conn-finished deferred in error state - this should not happen" e)))
@@ -410,7 +409,8 @@
           response (executor/with-executor response-executor
                      ((middleware
                        (fn [req]
-                         (let [start (System/currentTimeMillis)]
+                         (let [conn-key (client/req->domain req)
+                               start (System/currentTimeMillis)]
 
                            ;; acquire a connection
                            (-> (flow/acquire pool conn-key)
@@ -423,7 +423,7 @@
 
                                (d/chain'
                                 (fn [conn]
-                                  (d/success! conn-ref conn)
+                                  (d/success! conn-ref [conn-key conn])
                                   ;; get the wrapper for the connection, which may or may not be realized yet
                                   (-> (first conn)
                                       (maybe-timeout! connection-timeout)
