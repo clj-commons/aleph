@@ -45,7 +45,9 @@
       HttpObjectAggregator
       HttpRequestDecoder
       LastHttpContent)
-    (io.netty.handler.codec.http2 Http2HeadersFrame)
+    (io.netty.handler.codec.http2
+      DefaultHttp2DataFrame
+      Http2HeadersFrame)
     (io.netty.handler.proxy ProxyConnectException)
     (java.io
       Closeable
@@ -1762,32 +1764,37 @@
         (is (thrown? RequestCancellationException (deref rsp 1000 :timeout)))))))
 
 (deftest test-cancelled-request-connection-is-not-released-by-late-response
-  (let [respond (d/deferred)
-        request-received (promise)
-        response-read (promise)
-        dispose-started (promise)
-        allow-dispose (promise)
-        released (atom [])]
-    (with-http1-server (fn [_]
-                         (deliver request-received true)
-                         respond)
+  (let [respond (atom nil)
+        request-received (atom nil)]
+    (with-http-servers (fn [_]
+                         (deliver @request-received true)
+                         @respond)
                        {}
-      (let [^IPool pool (http/connection-pool
+      (reset! respond (d/deferred))
+      (reset! request-received (promise))
+      (let [response-read (promise)
+            dispose-started (promise)
+            allow-dispose (promise)
+            released (promise)
+            ^IPool pool (http/connection-pool
                          {:connection-options
-                          {:pipeline-transform
+                          {:insecure? true
+                           :http-versions [:http2 :http1]
+                           :pipeline-transform
                            (fn [^ChannelPipeline pipeline]
                              (.addBefore pipeline "handler" "response-read"
                                          (proxy [ChannelInboundHandlerAdapter] []
                                            (channelRead [^ChannelHandlerContext ctx msg]
                                              (.fireChannelRead ctx msg)
-                                             (when (instance? LastHttpContent msg)
+                                             (when (or (instance? LastHttpContent msg)
+                                                       (instance? DefaultHttp2DataFrame msg))
                                                (deliver response-read true))))))}})
             ;; delay dispose until the late response has been read
             gated-pool (reify IPool
                          (acquire [_ k callback] (.acquire pool k callback))
                          (acquire [_ k] (.acquire pool k))
                          (release [_ k conn]
-                           (swap! released conj conn)
+                           (deliver released conn)
                            (.release pool k conn))
                          (dispose [_ k conn]
                            (when (deliver dispose-started conn)
@@ -1796,16 +1803,16 @@
                          (shutdown [_] (.shutdown pool)))]
         (try
           (let [rsp (http-get "/" {:pool gated-pool})]
-            (is (= true (deref request-received 1000 :timeout)))
+            (is (= true (deref @request-received 1000 :timeout)))
             (http/cancel-request! rsp)
             (let [conn (deref dispose-started 1000 :timeout)]
               (is (not= :timeout conn))
-              (d/success! respond {:status 200 :body "late"})
+              (d/success! @respond {:status 200 :body "late"})
               (is (= true (deref response-read 1000 :timeout)))
-              (is (not-any? #(identical? conn %) @released))))
+              (is (= :timeout (deref released 1000 :timeout)))))
           (finally
             (deliver allow-dispose true)
-            (.shutdown pool)))))))
+            (.shutdown gated-pool)))))))
 
 (deftest test-client-proxy-support
   (with-http-ssl-servers basic-handler {}
