@@ -388,19 +388,24 @@
              middleware         identity
              connection-timeout aleph.netty/default-connect-timeout}
       :as   req}]
-    (let [conn-ref (atom nil)
+    (let [conn-ref (d/deferred)
           conn-key (client/req->domain req)
-          conn-return (-> (d/deferred)
-                          (d/on-realized (fn [_]
-                                           (some->> @conn-ref (flow/release pool conn-key)))
-                                         (fn [e]
-                                           (some-> e
-                                                   (log/trace (condp instance? e
-                                                                TimeoutException "Request timed out."
-                                                                RequestCancellationException "Request cancelled."
-                                                                "Request failed.")
-                                                              "Disposing of connection..."))
-                                           (some->> @conn-ref (flow/dispose pool conn-key)))))
+          conn-return (d/deferred)
+          conn-finished (d/zip' (-> conn-return
+                                    (d/chain' (constantly flow/release))
+                                    (d/catch' (fn [e]
+                                                (some-> e (log/trace (condp instance? e
+                                                                       TimeoutException "Request timed out."
+                                                                       RequestCancellationException "Request cancelled."
+                                                                       "Request failed.")
+                                                                     "Disposing of connection..."))
+                                                flow/dispose)))
+                                conn-ref)
+          _ (d/on-realized conn-finished
+                           (fn [[return conn]]
+                             (return pool conn-key conn))
+                           (fn [e]
+                             (log/error e "conn-finished deferred in error state - this should not happen" e)))
           result (d/deferred response-executor)
           response (executor/with-executor response-executor
                      ((middleware
@@ -418,89 +423,79 @@
 
                                (d/chain'
                                 (fn [conn]
-                                  ;; store for `conn-return`
-                                  (reset! conn-ref conn)
-                                  (d/success-error-unrealized result
-                                    ;; It could happen that `result` was already realized before we
-                                    ;; reset `conn-ref` above (e.g. for cancellation). In this case,
-                                    ;; the callbacks on `conn-return` might have already been called
-                                    ;; but the actual returning of the connection would have been
-                                    ;; skipped. Thus, we make up for it here by releasing it back to
-                                    ;; the pool (since we haven't actually sent anything, yet) and
-                                    ;; stopping any further processing.
-                                    _success (flow/release pool conn-key conn)
-                                    _error   (flow/release pool conn-key conn)
-                                    ;; otherwise, get the wrapper for the connection, which may or
-                                    ;; may not be realized yet
-                                    (-> (first conn)
-                                        (maybe-timeout! connection-timeout)
+                                  (d/success! conn-ref conn)
+                                  ;; get the wrapper for the connection, which may or may not be realized yet
+                                  (-> (first conn)
+                                      (maybe-timeout! connection-timeout)
 
-                                        ;; connection establishment failed
-                                        (d/catch'
-                                         (fn [e]
-                                           (cond
-                                             ;; Handled separately because it inherits from
-                                             ;; TimeoutException but we don't want to wrap it in
-                                             ;; ConnectionTimeoutException.
-                                             (instance? ProxyConnectionTimeoutException e)
-                                             (do
-                                               (log/trace "Timed out waiting for proxy connection to be established")
-                                               (d/error-deferred e))
+                                      ;; connection establishment failed
+                                      (d/catch'
+                                       (fn [e]
+                                         (cond
+                                           ;; Handled separately because it inherits from
+                                           ;; TimeoutException but we don't want to wrap it in
+                                           ;; ConnectionTimeoutException.
+                                           (instance? ProxyConnectionTimeoutException e)
+                                           (do
+                                             (log/trace "Timed out waiting for proxy connection to be established")
+                                             (d/error-deferred e))
 
-                                             (or (instance? TimeoutException e)
-                                                 ;; Unintuitively, this type doesn't inherit from TimeoutException
-                                                 (instance? ConnectTimeoutException e))
-                                             (do
-                                               (log/trace "Timed out waiting for connection to be established")
-                                               (d/error-deferred (ConnectionTimeoutException. ^Throwable e)))
+                                           (or (instance? TimeoutException e)
+                                               ;; Unintuitively, this type doesn't inherit from TimeoutException
+                                               (instance? ConnectTimeoutException e))
+                                           (do
+                                             (log/trace "Timed out waiting for connection to be established")
+                                             (d/error-deferred (ConnectionTimeoutException. ^Throwable e)))
 
-                                             :else
-                                             (do
-                                               (log/trace "Connection establishment failed")
-                                               (d/error-deferred e)))))
+                                           :else
+                                           (do
+                                             (log/trace "Connection establishment failed")
+                                             (d/error-deferred e)))))
 
-                                        ;; actually make the request now
-                                        (d/chain'
-                                         (fn [conn']
-                                           (when-not (nil? conn')
-                                             (let [end (System/currentTimeMillis)]
-                                               (-> (conn' req)
-                                                   (maybe-timeout! request-timeout)
+                                      ;; actually make the request now
+                                      (d/chain'
+                                       (fn [conn']
+                                         (when-not (nil? conn')
+                                           (let [end (System/currentTimeMillis)]
+                                             (-> (conn' req)
+                                                 (maybe-timeout! request-timeout)
 
-                                                   ;; request timeout triggered
-                                                   (d/catch' TimeoutException
-                                                             (fn [^Throwable e]
-                                                               (d/error-deferred (RequestTimeoutException. e))))
+                                                 ;; request timeout triggered
+                                                 (d/catch' TimeoutException
+                                                           (fn [^Throwable e]
+                                                             (d/error-deferred (RequestTimeoutException. e))))
 
-                                                   ;; clean up the connection
-                                                   (d/chain'
-                                                    (fn cleanup-conn [rsp]
+                                                 ;; clean up the connection
+                                                 (d/chain'
+                                                  (fn cleanup-conn [rsp]
 
-                                                      ;; either destroy/dispose of the conn, or release it back for reuse
-                                                      (-> (:aleph/destroy-conn? rsp)
-                                                          (maybe-timeout! read-timeout)
+                                                    ;; either destroy/dispose of the conn, or release it back for reuse
+                                                    (-> (:aleph/destroy-conn? rsp)
+                                                        (maybe-timeout! read-timeout)
 
-                                                          (d/chain'
-                                                           (fn [early?]
-                                                             (if (or early?
-                                                                     (not (:aleph/keep-alive? rsp))
-                                                                     (<= 400 (:status rsp)))
-                                                               (do
-                                                                 (log/trace "Connection finished. Disposing...")
-                                                                 (d/error! conn-return nil))
-                                                               (d/success! conn-return true))))
-                                                          (d/connect conn-return))
+                                                        (d/chain'
+                                                         (fn [early?]
+                                                           (if (or early?
+                                                                   (not (:aleph/keep-alive? rsp))
+                                                                   (<= 400 (:status rsp)))
+                                                             (do
+                                                               (log/trace "Connection finished. Disposing...")
+                                                               ;; error state to trigger `flow/dispose` and `nil` to skip
+                                                               ;; the error handler's default logging
+                                                               (d/error! conn-return nil))
+                                                             (d/success! conn-return true))))
+                                                        (d/connect conn-return))
 
-                                                      (-> rsp
-                                                          (dissoc :aleph/destroy-conn?)
-                                                          (assoc :connection-time (- end start)))))))))
+                                                    (-> rsp
+                                                        (dissoc :aleph/destroy-conn?)
+                                                        (assoc :connection-time (- end start)))))))))
 
-                                         (fn handle-cookies [rsp]
-                                           (middleware/handle-cookies req rsp))
-                                         (fn handle-redirects [rsp]
-                                           (middleware/handle-redirects request req rsp))
-                                         (fn handle-error-status [rsp]
-                                           (middleware/handle-error-status req rsp)))))))))))
+                                       (fn handle-cookies [rsp]
+                                         (middleware/handle-cookies req rsp))
+                                       (fn handle-redirects [rsp]
+                                         (middleware/handle-redirects request req rsp))
+                                       (fn handle-error-status [rsp]
+                                         (middleware/handle-error-status req rsp))))))))))
                       req))]
       (d/connect response result)
       (d/on-realized result
