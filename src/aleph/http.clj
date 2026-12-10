@@ -388,19 +388,27 @@
              middleware         identity
              connection-timeout aleph.netty/default-connect-timeout}
       :as   req}]
-    (let [dispose-conn! (atom (fn []))
-          ;; Whoever takes `dispose-conn!` first decides what happens to the connection, so it is
-          ;; released or disposed of only once even when cancellation races with the response.
-          take-dispose-conn! #(first (swap-vals! dispose-conn! (constantly nil)))
+    (let [conn-ref (atom nil)
+          conn-key (client/req->domain req)
+          conn-return (-> (d/deferred)
+                          (d/on-realized (fn [_]
+                                           (some->> @conn-ref (flow/release pool conn-key)))
+                                         (fn [e]
+                                           (some-> e
+                                                   (log/trace (condp instance? e
+                                                                TimeoutException "Request timed out."
+                                                                RequestCancellationException "Request cancelled."
+                                                                "Request failed.")
+                                                              "Disposing of connection..."))
+                                           (some->> @conn-ref (flow/dispose pool conn-key)))))
           result (d/deferred response-executor)
           response (executor/with-executor response-executor
                      ((middleware
                        (fn [req]
-                         (let [k (client/req->domain req)
-                               start (System/currentTimeMillis)]
+                         (let [start (System/currentTimeMillis)]
 
                            ;; acquire a connection
-                           (-> (flow/acquire pool k)
+                           (-> (flow/acquire pool conn-key)
                                (maybe-timeout! pool-timeout)
 
                                ;; pool timeout triggered
@@ -410,16 +418,20 @@
 
                                (d/chain'
                                 (fn [conn]
-                                  ;; NOTE: All error handlers below delegate disposal of the
-                                  ;; connection to the error handler on `result` which uses this
-                                  ;; function.
-                                  (reset! dispose-conn! (fn [] (flow/dispose pool k conn)))
-
-                                  (if (realized? result)
-                                    ;; to account for race condition between setting `dispose-conn!`
-                                    ;; and putting `result` into error state for cancellation
-                                    (when-let [dispose! (take-dispose-conn!)] (dispose!))
-                                    ;; get the wrapper for the connection, which may or may not be realized yet
+                                  ;; store for `conn-return`
+                                  (reset! conn-ref conn)
+                                  (d/success-error-unrealized result
+                                    ;; It could happen that `result` was already realized before we
+                                    ;; reset `conn-ref` above (e.g. for cancellation). In this case,
+                                    ;; the callbacks on `conn-return` might have already been called
+                                    ;; but the actual returning of the connection would have been
+                                    ;; skipped. Thus, we make up for it here by releasing it back to
+                                    ;; the pool (since we haven't actually sent anything, yet) and
+                                    ;; stopping any further processing.
+                                    _success (flow/release pool conn-key conn)
+                                    _error   (flow/release pool conn-key conn)
+                                    ;; otherwise, get the wrapper for the connection, which may or
+                                    ;; may not be realized yet
                                     (-> (first conn)
                                         (maybe-timeout! connection-timeout)
 
@@ -468,22 +480,17 @@
                                                       (-> (:aleph/destroy-conn? rsp)
                                                           (maybe-timeout! read-timeout)
 
-                                                          ;; read timeout triggered
-                                                          (d/catch' TimeoutException
-                                                                    (fn [^Throwable e]
-                                                                      (log/trace "Request timed out.")
-                                                                      (d/error-deferred (ReadTimeoutException. e))))
-
                                                           (d/chain'
                                                            (fn [early?]
-                                                             (when (take-dispose-conn!)
-                                                               (if (or early?
-                                                                       (not (:aleph/keep-alive? rsp))
-                                                                       (<= 400 (:status rsp)))
-                                                                 (do
-                                                                   (log/trace "Connection finished. Disposing...")
-                                                                   (flow/dispose pool k conn))
-                                                                 (flow/release pool k conn))))))
+                                                             (if (or early?
+                                                                     (not (:aleph/keep-alive? rsp))
+                                                                     (<= 400 (:status rsp)))
+                                                               (do
+                                                                 (log/trace "Connection finished. Disposing...")
+                                                                 (d/error! conn-return nil))
+                                                               (d/success! conn-return true))))
+                                                          (d/connect conn-return))
+
                                                       (-> rsp
                                                           (dissoc :aleph/destroy-conn?)
                                                           (assoc :connection-time (- end start)))))))))
@@ -496,12 +503,11 @@
                                            (middleware/handle-error-status req rsp)))))))))))
                       req))]
       (d/connect response result)
-      (-> result
-          (d/catch'
-           (fn [e]
-             (when-not (:aleph/error-status? (ex-data e))
-               (log/trace e "Request failed. Disposing of connection...")
-               (when-let [dispose! (take-dispose-conn!)] (dispose!))))))
+      (d/on-realized result
+                     (fn [_])
+                     (fn [e]
+                       (when-not (:aleph/error-status? (ex-data e))
+                         (d/error! conn-return e))))
       result)))
 
 (defn cancel-request!
