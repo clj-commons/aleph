@@ -491,7 +491,9 @@
                                                                ;; error state to trigger `flow/dispose` and `nil` to skip
                                                                ;; the error handler's default logging
                                                                (d/error! conn-return nil))
-                                                             (d/success! conn-return true))))
+                                                             (do
+                                                               (log/trace "Connection finished. Releasing...")
+                                                               (d/success! conn-return true)))))
                                                         (d/connect conn-return))
 
                                                     (-> rsp

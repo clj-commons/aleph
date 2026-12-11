@@ -179,6 +179,10 @@
    :body   (->> (s/periodically 0.1 #(byte-array 1024))
                 (s/transform (take (long 1e3))))})
 
+(defn internal-server-error-handler [_]
+  {:status 500
+   :body "internal server error"})
+
 (defn redirect-handler [{:keys [query-string] :as request}]
   (let [count (-> (.split #"[?=]" query-string) second Integer/parseInt)
         host (-> request :headers (get "host"))]
@@ -213,6 +217,7 @@
    "/line_echo"      line-echo-handler
    "/invalid"        invalid-handler
    "/text_plain"     text-plain-handler
+   "/error"          internal-server-error-handler
    "/stop"           (fn [_]
                        (try
                          (deliver latch true)               ;;this can be triggered more than once, sometimes
@@ -700,6 +705,22 @@
                            (fn [client]
                              (fn [req]
                                (client (assoc req :url (make-url "/string")))))})
+               :body
+               bs/to-string)))))
+
+(deftest test-middleware-with-multiple-client-invocations
+  (with-both-handlers basic-handler
+    (is (= "String!"
+           (-> @(http-get "/string"
+                          {:middleware
+                           (fn [client]
+                             (fn [req]
+                               ;; simulate retry of a failed request
+                               (-> (client (assoc req
+                                                  :url (make-url "/error")
+                                                  :throw-exceptions? true))
+                                   (d/catch (fn [_]
+                                              (client req))))))})
                :body
                bs/to-string)))))
 
