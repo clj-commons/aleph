@@ -922,6 +922,41 @@
         (is (thrown-with-msg? Exception #"connection was close"
                               (bs/to-string (:body @(http-put path {:body (slow-stream)})))))))))
 
+(deftest test-streaming-response-body
+  (let [handler (atom nil)]
+    (with-http-servers (fn [req]
+                         (@handler req)) {}
+      (let [conn-returned (promise)
+            pool (reify IPool
+                   (acquire [_ k callback]
+                     (.acquire *pool* k callback))
+                   (acquire [_ k]
+                     (.acquire *pool* k))
+                   (release [_ k conn]
+                     (deliver conn-returned true)
+                     (.release *pool* k conn))
+                   (dispose [_ k conn]
+                     (deliver conn-returned true)
+                     (.dispose *pool* k conn))
+                   (shutdown [_]
+                     (.shutdown *pool*)))
+            response-body (s/stream)]
+        (reset! handler (fn [_]
+                          {:status 200
+                           :body response-body}))
+        (let [resp (deref (http-get "/" {:pool pool}) 100 nil)]
+          (is (map? resp))
+          (is (= 200 (:status resp)))
+          (is (false? (deref conn-returned 100 false)))
+          (s/put! response-body "a")
+          (is (= \a (char (.read (:body resp)))))
+          (s/put! response-body "b")
+          (is (= \b (char (.read (:body resp)))))
+          (is (false? (deref conn-returned 100 false)))
+          (s/close! response-body)
+          (is (= -1 (.read (:body resp))))
+          (is (true? (deref conn-returned 100 false))))))))
+
 (deftest test-empty-request-body
   (with-both-handlers echo-string-handler
     (is (= "" (bs/to-string (:body @(http-put "/" {:body ""})))))))
