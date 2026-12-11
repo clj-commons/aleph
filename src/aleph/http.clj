@@ -463,44 +463,45 @@
                                       ;; actually make the request now
                                       (d/chain'
                                        (fn [conn']
-                                         (when (and (some? conn')
-                                                    ;; might have been cancelled by now
-                                                    (not (realized? result)))
-                                           (let [end (System/currentTimeMillis)]
-                                             (-> (conn' req)
-                                                 (maybe-timeout! request-timeout)
+                                         (when-not (nil? conn')
+                                           ;; might have been cancelled by now
+                                           (if (realized? result)
+                                             (d/connect result conn-return)
+                                             (let [end (System/currentTimeMillis)]
+                                               (-> (conn' req)
+                                                   (maybe-timeout! request-timeout)
 
-                                                 ;; request timeout triggered
-                                                 (d/catch' TimeoutException
-                                                           (fn [^Throwable e]
-                                                             (d/error-deferred (RequestTimeoutException. e))))
+                                                   ;; request timeout triggered
+                                                   (d/catch' TimeoutException
+                                                             (fn [^Throwable e]
+                                                               (d/error-deferred (RequestTimeoutException. e))))
 
-                                                 ;; clean up the connection
-                                                 (d/chain'
-                                                  (fn cleanup-conn [rsp]
+                                                   ;; clean up the connection
+                                                   (d/chain'
+                                                    (fn cleanup-conn [rsp]
 
-                                                    ;; either destroy/dispose of the conn, or release it back for reuse
-                                                    (-> (:aleph/destroy-conn? rsp)
-                                                        (maybe-timeout! read-timeout)
+                                                      ;; either destroy/dispose of the conn, or release it back for reuse
+                                                      (-> (:aleph/destroy-conn? rsp)
+                                                          (maybe-timeout! read-timeout)
 
-                                                        (d/chain'
-                                                         (fn [early?]
-                                                           (if (or early?
-                                                                   (not (:aleph/keep-alive? rsp))
-                                                                   (<= 400 (:status rsp)))
-                                                             (do
-                                                               (log/trace "Connection finished. Disposing...")
-                                                               ;; error state to trigger `flow/dispose` and `nil` to skip
-                                                               ;; the error handler's default logging
-                                                               (d/error! conn-return nil))
-                                                             (do
-                                                               (log/trace "Connection finished. Releasing...")
-                                                               (d/success! conn-return true)))))
-                                                        (d/connect conn-return))
+                                                          (d/chain'
+                                                           (fn [early?]
+                                                             (if (or early?
+                                                                     (not (:aleph/keep-alive? rsp))
+                                                                     (<= 400 (:status rsp)))
+                                                               (do
+                                                                 (log/trace "Connection finished. Disposing...")
+                                                                 ;; error state to trigger `flow/dispose` and `nil` to skip
+                                                                 ;; the error handler's default logging
+                                                                 (d/error! conn-return nil))
+                                                               (do
+                                                                 (log/trace "Connection finished. Releasing...")
+                                                                 (d/success! conn-return true)))))
+                                                          (d/connect conn-return))
 
-                                                    (-> rsp
-                                                        (dissoc :aleph/destroy-conn?)
-                                                        (assoc :connection-time (- end start)))))))))
+                                                      (-> rsp
+                                                          (dissoc :aleph/destroy-conn?)
+                                                          (assoc :connection-time (- end start))))))))))
 
                                        (fn handle-cookies [rsp]
                                          (middleware/handle-cookies req rsp))
