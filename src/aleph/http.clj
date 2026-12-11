@@ -388,29 +388,37 @@
              middleware         identity
              connection-timeout aleph.netty/default-connect-timeout}
       :as   req}]
-    (let [conn-ref (d/deferred)
-          conn-return (d/deferred)
-          conn-finished (d/zip' (-> conn-return
-                                    (d/chain' (constantly flow/release))
-                                    (d/catch' (fn [e]
-                                                (some-> e (log/trace (condp instance? e
-                                                                       TimeoutException "Request timed out."
-                                                                       RequestCancellationException "Request cancelled."
-                                                                       "Request failed.")
-                                                                     "Disposing of connection..."))
-                                                flow/dispose)))
-                                conn-ref)
-          _ (d/on-realized conn-finished
-                           (fn [[return [conn conn-key]]]
-                             (return pool conn-key conn))
-                           (fn [e]
-                             (log/error e "conn-finished deferred in error state - this should not happen" e)))
-          result (d/deferred response-executor)
+    (let [result (d/deferred response-executor)
           response (executor/with-executor response-executor
                      ((middleware
-                       (fn [req]
-                         (let [conn-key (client/req->domain req)
-                               start (System/currentTimeMillis)]
+                       (fn client-fn [req]
+                         (let [start (System/currentTimeMillis)
+                               conn-key (client/req->domain req)
+                               conn-ref (d/deferred)
+                               conn-return (d/deferred)
+                               conn-finished (d/zip' (-> conn-return
+                                                         (d/chain' (constantly flow/release))
+                                                         (d/catch' (fn [e]
+                                                                     (some-> e (log/trace (condp instance? e
+                                                                                            TimeoutException "Request timed out."
+                                                                                            RequestCancellationException "Request cancelled."
+                                                                                            "Request failed.")
+                                                                                          "Disposing of connection..."))
+                                                                     flow/dispose)))
+                                                     conn-ref)]
+                           (d/on-realized conn-finished
+                                          (fn [[return conn]]
+                                            (return pool conn-key conn))
+                                          (fn [e]
+                                            (log/error e "conn-finished deferred in error state - this should not happen" e)))
+
+                           ;; dispose (and thus close) connection when result deferred is put in
+                           ;; error state (i.e. request cancellation)
+                           (d/on-realized result
+                                          (fn [_])
+                                          (fn [e]
+                                            (when-not (:aleph/error-status? (ex-data e))
+                                              (d/error! conn-return e))))
 
                            ;; acquire a connection
                            (-> (flow/acquire pool conn-key)
@@ -423,7 +431,7 @@
 
                                (d/chain'
                                 (fn [conn]
-                                  (d/success! conn-ref [conn-key conn])
+                                  (d/success! conn-ref conn)
                                   ;; get the wrapper for the connection, which may or may not be realized yet
                                   (-> (first conn)
                                       (maybe-timeout! connection-timeout)
@@ -495,14 +503,13 @@
                                        (fn handle-redirects [rsp]
                                          (middleware/handle-redirects request req rsp))
                                        (fn handle-error-status [rsp]
-                                         (middleware/handle-error-status req rsp))))))))))
+                                         (middleware/handle-error-status req rsp)))
+                                      (d/catch' (fn [e]
+                                                  (when-not (:aleph/error-status? (ex-data e))
+                                                    (d/error! conn-return e))
+                                                  (d/error-deferred e))))))))))
                       req))]
       (d/connect response result)
-      (d/on-realized result
-                     (fn [_])
-                     (fn [e]
-                       (when-not (:aleph/error-status? (ex-data e))
-                         (d/error! conn-return e))))
       result)))
 
 (defn cancel-request!
