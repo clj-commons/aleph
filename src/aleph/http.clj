@@ -463,7 +463,9 @@
                                       ;; actually make the request now
                                       (d/chain'
                                        (fn [conn']
-                                         (when-not (nil? conn')
+                                         (when (and (some? conn')
+                                                    ;; might have been cancelled by now
+                                                    (not (realized? result)))
                                            (let [end (System/currentTimeMillis)]
                                              (-> (conn' req)
                                                  (maybe-timeout! request-timeout)
