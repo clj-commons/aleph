@@ -405,7 +405,13 @@
                                                                                    "Request failed.")
                                                                                  "Disposing of connection..."))
                                                             flow/dispose)))
-                               conn-finished (d/zip' conn-return' conn-ref)]
+                               conn-finished (d/zip' conn-return' conn-ref)
+                               return-conn-on-error (fn [deferred]
+                                                      (d/on-realized deferred
+                                                                     (fn [_])
+                                                                     (fn [e]
+                                                                       (when-not (:aleph/error-status? (ex-data e))
+                                                                         (d/error! conn-return e)))))]
                            (d/on-realized conn-finished
                                           (fn [[return conn]]
                                             (return pool conn-key conn))
@@ -414,11 +420,7 @@
 
                            ;; dispose (and thus close) connection when result deferred is put in
                            ;; error state (i.e. request cancellation)
-                           (d/on-realized result
-                                          (fn [_])
-                                          (fn [e]
-                                            (when-not (:aleph/error-status? (ex-data e))
-                                              (d/error! conn-return e))))
+                           (return-conn-on-error result)
 
                            ;; acquire a connection
                            (-> (flow/acquire pool conn-key)
@@ -509,10 +511,7 @@
                                          (middleware/handle-redirects request req rsp))
                                        (fn handle-error-status [rsp]
                                          (middleware/handle-error-status req rsp)))
-                                      (d/catch' (fn [e]
-                                                  (when-not (:aleph/error-status? (ex-data e))
-                                                    (d/error! conn-return e))
-                                                  (d/error-deferred e))))))))))
+                                      (return-conn-on-error))))))))
                       req))]
       (d/connect response result)
       result)))
