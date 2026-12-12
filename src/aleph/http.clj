@@ -396,16 +396,16 @@
                                conn-key (client/req->domain req)
                                conn-ref (d/deferred)
                                conn-return (d/deferred)
-                               conn-finished (d/zip' (-> conn-return
-                                                         (d/chain' (constantly flow/release))
-                                                         (d/catch' (fn [e]
-                                                                     (some-> e (log/trace (condp instance? e
-                                                                                            TimeoutException "Request timed out."
-                                                                                            RequestCancellationException "Request cancelled."
-                                                                                            "Request failed.")
-                                                                                          "Disposing of connection..."))
-                                                                     flow/dispose)))
-                                                     conn-ref)]
+                               conn-return' (-> conn-return
+                                                (d/chain' (constantly flow/release))
+                                                (d/catch' (fn [e]
+                                                            (some-> e (log/trace (condp instance? e
+                                                                                   TimeoutException "Request timed out."
+                                                                                   RequestCancellationException "Request cancelled."
+                                                                                   "Request failed.")
+                                                                                 "Disposing of connection..."))
+                                                            flow/dispose)))
+                               conn-finished (d/zip' conn-return' conn-ref)]
                            (d/on-realized conn-finished
                                           (fn [[return conn]]
                                             (return pool conn-key conn))

@@ -922,40 +922,91 @@
         (is (thrown-with-msg? Exception #"connection was close"
                               (bs/to-string (:body @(http-put path {:body (slow-stream)})))))))))
 
-(deftest test-streaming-response-body
+
+(defn last-http-body-read? [msg]
+  (or (instance? LastHttpContent msg)
+      (and (instance? DefaultHttp2DataFrame msg)
+           (.isEndStream msg))))
+
+(defn add-response-read-handler [callback]
+  (fn [^ChannelPipeline pipeline]
+    (.addBefore pipeline "handler" "response-read"
+                (proxy [ChannelInboundHandlerAdapter] []
+                  (channelRead [^ChannelHandlerContext ctx msg]
+                    (callback ctx msg))))))
+
+(deftest test-streaming-response-body-and-connection-re-use
   (let [handler (atom nil)]
     (with-http-servers (fn [req]
                          (@handler req)) {}
-      (let [conn-returned (promise)
+      (let [events (s/stream 10)
+            returned-conns (atom #{})
+            ^IPool wrapped-pool (http/connection-pool
+                                 {:connection-options
+                                  {:insecure? true
+                                   :http-versions [:http2 :http1]
+                                   :pipeline-transform
+                                   (add-response-read-handler
+                                    (fn [ctx msg]
+                                      (when (last-http-body-read? msg)
+                                        (s/put! events :response-read))
+                                      (.fireChannelRead ctx msg)))}})
             pool (reify IPool
                    (acquire [_ k callback]
-                     (.acquire *pool* k callback))
+                     (.acquire wrapped-pool k callback))
                    (acquire [_ k]
-                     (.acquire *pool* k))
+                     (.acquire wrapped-pool k))
                    (release [_ k conn]
-                     (deliver conn-returned true)
-                     (.release *pool* k conn))
+                     (s/put! events :conn-release-started)
+                     (.release wrapped-pool k conn)
+                     (swap! returned-conns conj conn)
+                     (s/put! events :conn-released))
                    (dispose [_ k conn]
-                     (deliver conn-returned true)
-                     (.dispose *pool* k conn))
+                     (.dispose wrapped-pool k conn)
+                     (swap! returned-conns conj conn)
+                     (s/put! events :conn-disposed))
                    (shutdown [_]
-                     (.shutdown *pool*)))
+                     (.shutdown wrapped-pool)))
             response-body (s/stream)]
-        (reset! handler (fn [_]
-                          {:status 200
-                           :body response-body}))
-        (let [resp (deref (http-get "/" {:pool pool}) 100 nil)]
-          (is (map? resp))
-          (is (= 200 (:status resp)))
-          (is (false? (deref conn-returned 100 false)))
-          (s/put! response-body "a")
-          (is (= \a (char (.read (:body resp)))))
-          (s/put! response-body "b")
-          (is (= \b (char (.read (:body resp)))))
-          (is (false? (deref conn-returned 100 false)))
-          (s/close! response-body)
-          (is (= -1 (.read (:body resp))))
-          (is (true? (deref conn-returned 100 false))))))))
+        (try
+          (reset! handler (fn [_]
+                            {:status 200
+                             :body response-body}))
+          (testing "connection is only released to pool after body is completely sent"
+            (let [resp (deref (http-get "/" {:pool pool}) 1000 nil)]
+              (is (map? resp))
+              (is (= 200 (:status resp)))
+              (s/put! response-body "a")
+              (is (= \a (char (.read (:body resp)))))
+              (s/put! response-body "b")
+              (is (= \b (char (.read (:body resp)))))
+              (s/close! response-body)
+              (is (= -1 (.read (:body resp))))
+              (is (= :response-read (deref (s/try-take! events 1000))))
+              (is (= :conn-release-started (deref (s/try-take! events 1000))))
+              (is (= :conn-released (deref (s/try-take! events 1000))))
+              (is (= 1 (count @returned-conns)))))
+          (testing "released connections get re-used"
+            (reset! handler (fn [_]
+                              {:status 200
+                               :body (s/stream)}))
+            (http-get "/" {:pool pool :read-timeout 1})
+            (is (= :conn-disposed (deref (s/try-take! events 1000))))
+            (is (= 1 (count @returned-conns))))
+          (testing "disposed connections don't get re-used"
+            (reset! handler (fn [_]
+                              {:status 200
+                               :body "ok"}))
+            (let [resp (deref (http-get "/" {:pool pool}) 1000 nil)]
+              (is (map? resp))
+              (is (= 200 (:status resp)))
+              (is (= "ok" (slurp (:body resp))))
+              (is (= :response-read (deref (s/try-take! events 1000))))
+              (is (= :conn-release-started (deref (s/try-take! events 1000))))
+              (is (= :conn-released (deref (s/try-take! events 1000))))
+              (is (= 2 (count @returned-conns)))))
+          (finally
+            (.shutdown pool)))))))
 
 (deftest test-empty-request-body
   (with-both-handlers echo-string-handler
@@ -1837,14 +1888,11 @@
                           {:insecure? true
                            :http-versions [:http2 :http1]
                            :pipeline-transform
-                           (fn [^ChannelPipeline pipeline]
-                             (.addBefore pipeline "handler" "response-read"
-                                         (proxy [ChannelInboundHandlerAdapter] []
-                                           (channelRead [^ChannelHandlerContext ctx msg]
-                                             (.fireChannelRead ctx msg)
-                                             (when (or (instance? LastHttpContent msg)
-                                                       (instance? DefaultHttp2DataFrame msg))
-                                               (deliver response-read true))))))}})
+                           (add-response-read-handler
+                            (fn [ctx msg]
+                              (.fireChannelRead ctx msg)
+                              (when (last-http-body-read? msg)
+                                (deliver response-read true))))}})
             ;; delay dispose until the late response has been read
             gated-pool (reify IPool
                          (acquire [_ k callback] (.acquire pool k callback))
