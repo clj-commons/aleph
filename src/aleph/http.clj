@@ -466,9 +466,16 @@
                                       (d/chain'
                                        (fn [conn']
                                          (assert (some? conn'))
-                                         ;; might have been cancelled by now
+                                         ;; result may have been set in the meantime (e.g. due to cancellation)
                                          (if (realized? result)
-                                           (d/connect result conn-return)
+                                           ;; dispose on error, release on success (releasing is
+                                           ;; still OK since we didn't sent anything so far)
+                                           (do (d/connect result conn-return)
+                                               (d/chain' result
+                                                         (fn [_]
+                                                           ;; but always short-circuit the remaining handlers below
+                                                           (d/error-deferred
+                                                            (RequestCancellationException. "Result deferred was realized before request was sent.")))))
                                            (let [end (System/currentTimeMillis)]
                                              (-> (conn' req)
                                                  (maybe-timeout! request-timeout)
