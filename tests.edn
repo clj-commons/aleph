@@ -1,0 +1,8 @@
+#kaocha/v1
+{:tests [{:id         :unit
+          :skip-meta  [:benchmark :stress :leak]}
+         {:id         :benchmark
+          :focus-meta [:benchmark]}
+         {:id         :leak             ; needs the :leak-detection profile
+          :focus-meta [:leak]}]
+ :reporter kaocha.report/documentation}

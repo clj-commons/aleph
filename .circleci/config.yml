@@ -44,7 +44,7 @@ jobs:
 
       - run: 
           name: Download and cache dependencies
-          command: lein with-profile pedantic,dev,test deps
+          command: lein with-profile pedantic,dev,test,kaocha deps
 
       - run:
           name: Ensure deps.edn is in sync with project.clj
@@ -62,7 +62,7 @@ jobs:
       - restore_deps_cache
       - run:
           name: Run tests with leak detection
-          command: lein do clean, with-profile +leak-detection test :default+leak
+          command: lein do clean, with-profile +leak-detection kaocha unit leak
   test_with_dropped_error_deferred_detection:
     <<: *job_defaults
     steps:
@@ -70,7 +70,7 @@ jobs:
       - restore_deps_cache
       - run:
           name: Run tests with dropped error deferred detection
-          command: lein do clean, with-profile +dropped-error-deferred-detection test
+          command: lein do clean, with-profile +dropped-error-deferred-detection kaocha unit
           no_output_timeout: 20m
   patch_hold_test_with_dropped_error_deferred_detection_status:
     <<: *job_defaults
