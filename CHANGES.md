@@ -1,3 +1,8 @@
+### 0.9.13
+
+* Bump Netty to [4.1.142.Final](https://netty.io/news/2026/12/07/4-1-142-Final.html) to fix various CVEs ([#795](https://github.com/clj-commons/aleph/pull/795))
+* Update all other dependencies, too
+
 ### 0.9.12
 
 * Bump Netty to [4.1.141.Final](https://netty.io/news/2026/11/16/4-1-141-Final.html) to fix various CVEs (#790)
