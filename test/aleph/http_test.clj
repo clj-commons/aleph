@@ -173,7 +173,7 @@
 
 (defn big-handler [_]
   {:status 200
-   :body   (->> (s/periodically 0.1 #(byte-array 1024))
+   :body   (->> (s/periodically 1 #(byte-array 1024))
                 (s/transform (take (long 1e3))))})
 
 (defn redirect-handler [{:keys [query-string] :as request}]
@@ -909,10 +909,11 @@
     (dotimes [_ 1 #_1e6]
       #_(when (zero? (rem i 1e2))
           (prn i))
-      (-> @(http-get "/big"
-                     {:as :byte-array})
-          :body
-          count))))
+      (is (= (* 1024 1000)
+             (-> @(http-get "/big"
+                            {:as :byte-array})
+                 :body
+                 count))))))
 
 ;;;
 
