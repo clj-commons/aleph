@@ -1919,6 +1919,48 @@
             (deliver allow-dispose true)
             (.shutdown gated-pool)))))))
 
+(deftest test-result-deferred-realized-during-connection-establishment
+  (doseq [[desc realize! expected-return]
+          [["failed"
+            #(d/error! % (RequestCancellationException. "boom"))
+            :disposed]
+           ["succeeded"
+            #(d/success! % ::success)
+            :released]]]
+    (testing (str "result deferred " desc " while the connection is being established")
+      (let [gate          (d/deferred)   ; stands in for the not-yet-established connection
+            conn          [gate]         ; same shape the real pool hands out
+            requests      (atom 0)
+            returned      (promise)
+            client-result (promise)
+            pool          (reify IPool
+                            (acquire [_ _] (d/success-deferred conn))
+                            (acquire [_ _ cb] (.handleObject cb conn))
+                            (release [_ _ c] (deliver returned [:released c]))
+                            (dispose [_ _ c] (deliver returned [:disposed c]))
+                            (shutdown [_]))
+            rsp           (http/request
+                           {:pool           pool
+                            :request-method :get
+                            :url            "http://localhost/"
+                            :middleware     (fn [client]
+                                              (fn [req]
+                                                (doto (client req)
+                                                  (->> (deliver client-result)))))})]
+
+        (realize! rsp)
+
+        ;; let the "connection" come up: this runs the `(realized? result)` branch
+        (d/success! gate (fn [_]
+                           (swap! requests inc)
+                           (d/deferred)))
+
+        (is (thrown? RequestCancellationException
+                     (deref @client-result 1000 ::timeout))
+            "wrapping middleware sees the request as not performed")
+        (is (zero? @requests) "request must not be sent")
+        (is (= [expected-return conn] (deref returned 1000 ::timeout)))))))
+
 (deftest test-client-proxy-support
   (with-http-ssl-servers basic-handler {}
     (let [proxy-request (d/deferred)
