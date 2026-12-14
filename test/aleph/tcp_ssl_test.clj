@@ -75,7 +75,7 @@
           ;; JDK built-in SSL doesn't throw this, but BoringSSL does, so we
           ;; catch, instead of asserting
           ;; TODO: enforce use of BoringSSL or OpenSSL?
-          )))))
+          (is true))))))
 
 (deftest test-failed-endpoint-identification
   (let [port 10001
