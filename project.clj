@@ -59,6 +59,7 @@
                                                   "-Dorg.slf4j.simpleLogger.log.io.netty.util=error"
                                                   "-Dorg.slf4j.simpleLogger.log.io.netty.channel=warn"]}
              :test                {:jvm-opts ["-Dorg.slf4j.simpleLogger.defaultLogLevel=off"]}
+             :kaocha              {:dependencies [[lambdaisland/kaocha "1.91.1392"]]}
              :leak-detection {:aot [aleph.resource-leak-detector]
                               :jvm-opts ["-Dio.netty.leakDetection.level=PARANOID"
                                          "-Dio.netty.customResourceLeakDetector=aleph.resource_leak_detector"
@@ -72,6 +73,7 @@
              :trace               {:jvm-opts ["-Dorg.slf4j.simpleLogger.defaultLogLevel=trace"]}
              :profile             {:dependencies [[com.clojure-goes-fast/clj-async-profiler "1.9.0"]]
                                    :jvm-opts     ["-Djdk.attach.allowAttachSelf"]}}
+  :aliases {"kaocha" ["with-profile" "+kaocha,+test" "run" "-m" "kaocha.runner"]}
   :java-source-paths ["src-java"]
   :test-selectors {:default   #(not
                                  (some #{:benchmark :stress :leak}
