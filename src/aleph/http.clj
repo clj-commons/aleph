@@ -416,7 +416,7 @@
                                           (fn [[return conn]]
                                             (return pool conn-key conn))
                                           (fn [e]
-                                            (log/error e "conn-finished deferred in error state - this should not happen" e)))
+                                            (log/error e "conn-finished deferred in error state - this should not happen")))
 
                            ;; dispose (and thus close) connection when result deferred is put in
                            ;; error state (i.e. request cancellation)
